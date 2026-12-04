@@ -10,8 +10,9 @@ use tokenizers::Tokenizer;
 use crate::core::model::{
     helper::get_device,
     models::{
+        arch_helper::KvCache,
         base::{ModelBase, ModelMemoryRequirements, Quantization},
-        qwen2_arch::{KvCache, Qwen2Config},
+        qwen2_arch::Qwen2Config,
     },
 };
 
