@@ -1,38 +1,128 @@
-use std::path::PathBuf;
-use color_eyre::eyre::eyre;
-use owo_colors::OwoColorize;
-use hf_hub::{Cache, Repo, api::sync::ApiBuilder};
+use std::path::{Path, PathBuf};
 
-use crate::core::{config::{self, get_configuration}, git::git_controller, model::{helper::{create_folder_it_not_exists, get_model_data}, models::{base::{ModelBase, Models}, qwen::QwenModel}}};
+use burn::tensor::Device;
+use color_eyre::eyre::eyre;
+use hf_hub::{Cache, Repo, api::sync::ApiBuilder};
+use inquire::Confirm;
+use owo_colors::OwoColorize;
+
+use crate::core::{
+    config::{self, get_configuration},
+    git::git_controller,
+    model::{
+        helper::{
+            available_system_ram_mb, choose_quantization_device, create_folder_it_not_exists,
+            get_model_metadata, warn_if_low_inference_memory,
+        },
+        models::{
+            base::{ModelBase, Models, Quantization},
+            qwen::QwenModel,
+        },
+    },
+};
+
+const DEFAULT_QUANTIZATION: Quantization = Quantization::Q4;
+
+fn instantiate_model(model: Models) -> Box<dyn ModelBase> {
+    match model {
+        Models::Qwen => Box::new(QwenModel),
+    }
+}
+
+pub enum ModelStatus {
+    Installed(String),
+    DownloadedNeedsQuantization(PathBuf),
+    NotInstalled,
+}
+
+pub fn quantize_downloaded_model(model_dir: &Path) -> color_eyre::Result<PathBuf> {
+    let config = config::get_configuration()?;
+    let parsed_model: Models = config
+        .model_name
+        .parse()
+        .map_err(|_| eyre!("Unsupported model in configuration: {}", config.model_name))?;
+    let meta = get_model_metadata(parsed_model);
+    let model = instantiate_model(parsed_model);
+    let device = choose_quantization_device(meta.memory_requirements)?;
+
+    let bpk_path = match model.convert_and_quantize(model_dir, DEFAULT_QUANTIZATION, &device) {
+        Ok(path) => path,
+        Err(gpu_err) => {
+            let avail_ram = available_system_ram_mb();
+            let min_ram = meta.memory_requirements.min_conversion_ram_mb;
+            println!(
+                "{}",
+                format!("Conversion failed on selected device: {}", gpu_err).yellow()
+            );
+
+            if avail_ram < min_ram {
+                return Err(eyre!(
+                    "Conversion failed ({}) and available CPU RAM ({} MB) is below required {} MB.",
+                    gpu_err,
+                    avail_ram,
+                    min_ram
+                ));
+            }
+
+            let retry_cpu = Confirm::new(&format!(
+                "Retry conversion & quantization on CPU instead? ({} MB RAM available; warning: this will be slower)",
+                avail_ram
+            ))
+            .with_default(true)
+            .prompt()?;
+
+            if !retry_cpu {
+                return Err(gpu_err);
+            }
+
+            println!(
+                "{}",
+                "Quantizing on CPU (Flex). This may take a little longer...".yellow()
+            );
+            model.convert_and_quantize(model_dir, DEFAULT_QUANTIZATION, &Device::flex())?
+        }
+    };
+
+    println!("Model is installed on: {}", bpk_path.display().green());
+
+    Ok(bpk_path)
+}
 
 pub fn download_model() -> color_eyre::Result<()> {
     let config = config::get_configuration()?;
-    let path_buf = PathBuf::from(config.model_folder);
+    let path_buf = PathBuf::from(&config.model_folder);
 
     create_folder_it_not_exists(&path_buf)?;
 
-    let api = ApiBuilder::new()
-        .with_cache_dir(path_buf)
-        .build()?;
-    let model = api.model(config.model_name.clone());
+    let parsed_model: Models = config
+        .model_name
+        .parse()
+        .map_err(|_| eyre!("Unsupported model in configuration: {}", config.model_name))?;
+    let meta = get_model_metadata(parsed_model);
 
-    println!("Downloading model: {}", config.model_name.bold());
+    let api = ApiBuilder::new().with_cache_dir(path_buf).build()?;
+    let repo = api.model(meta.repo_id.to_string());
 
-    let parsed_model: Models = config.model_name.parse().unwrap();
-    let (tensor, model_name) = get_model_data(parsed_model);
-    let filepath = model.get(&tensor)
-        .expect("Error to find tensor model");
+    println!("Downloading model: {}", meta.repo_id.bold());
 
-    let model = api.model(model_name.clone());
-    let toke_filepath = model.get("tokenizer.json")?;
+    let mut config_path: Option<PathBuf> = None;
+    for filename in meta.required_files {
+        println!("Fetching {}...", filename);
+        let downloaded = repo
+            .get(filename)
+            .map_err(|e| eyre!("Failed to download {}: {}", filename, e))?;
+        if *filename == "config.json" {
+            config_path = Some(downloaded);
+        }
+    }
 
-    std::fs::copy(&toke_filepath, filepath.with_file_name("tokenizer.json"))?;
-    
-    let folder_to_delete = toke_filepath.parent().unwrap()
-        .parent().unwrap().parent().unwrap();
-    std::fs::remove_dir_all(folder_to_delete)?;
+    let model_dir = config_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| eyre!("Could not determine downloaded model directory"))?
+        .to_path_buf();
 
-    println!("Model is installed on: {}", filepath.display().green());
+    quantize_downloaded_model(&model_dir)?;
 
     Ok(())
 }
@@ -40,35 +130,59 @@ pub fn download_model() -> color_eyre::Result<()> {
 pub fn run(filter: Option<Vec<String>>) -> color_eyre::Result<String> {
     let (is_installed, model_path) = model_is_installed()?;
     if !is_installed {
-        return Err(eyre!("{}", "Model not found.".red()))
+        return Err(eyre!("{}", "Model not found.".red()));
     }
 
     let config = get_configuration()?;
     let diff = git_controller::get_all_lines_changed(filter)?;
 
-    let prompt = diff.join("\n");
+    if diff.is_empty() {
+        return Ok("chore: no changes".into());
+    }
 
-    let model: Box<dyn ModelBase>;
+    let prompt = git_controller::prepare_diff(&diff);
 
-    let parsed_model: Models = config.model_name.parse().unwrap();
-    let output = match parsed_model {
-        Models::Qwen => {
-            model = Box::new(QwenModel);
-            model.run(model_path, prompt)?
-        }
+    let parsed_model: Models = config
+        .model_name
+        .parse()
+        .map_err(|_| eyre!("Unsupported model in configuration: {}", config.model_name))?;
+    let meta = get_model_metadata(parsed_model);
+    let quant = if model_path.ends_with(Quantization::Q8.filename()) {
+        Quantization::Q8
+    } else if model_path.ends_with(Quantization::None.filename()) {
+        Quantization::None
+    } else {
+        Quantization::Q4
     };
+    warn_if_low_inference_memory(meta.memory_requirements, quant);
+
+    let model = instantiate_model(parsed_model);
+    let output = model.run(model_path, prompt)?;
 
     Ok(output)
 }
 
 pub fn delete_model(start: String, target: String) -> color_eyre::Result<()> {
-    let start_buf = PathBuf::from(start);
+    let start_buf = PathBuf::from(&start);
     let mut current = Some(start_buf.as_path());
+    let hf_dir_name = format!("models--{}", target.replace('/', "--"));
+    let resolved_hf_dir_name = target
+        .parse::<Models>()
+        .ok()
+        .map(|m| format!("models--{}", get_model_metadata(m).repo_id.replace('/', "--")));
 
+    let mut deleted = false;
     while let Some(path) = current {
-        if let Some(name) = path.file_name() {
-            if name == target.as_str() {
-                std::fs::remove_dir_all(path)?;
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let matches_resolved = resolved_hf_dir_name
+                .as_deref()
+                .map(|r| name == r)
+                .unwrap_or(false);
+            if name == target.as_str() || name == hf_dir_name.as_str() || matches_resolved {
+                if path.is_dir() {
+                    std::fs::remove_dir_all(path)?;
+                    deleted = true;
+                }
                 break;
             }
         }
@@ -76,31 +190,69 @@ pub fn delete_model(start: String, target: String) -> color_eyre::Result<()> {
         current = path.parent();
     }
 
+    if !deleted && start_buf.is_file() {
+        std::fs::remove_file(&start_buf)?;
+    }
+
     Ok(())
 }
 
 pub fn clear_model_folder() -> color_eyre::Result<()> {
     let config = config::get_configuration()?;
-    
+
     std::fs::remove_dir_all(&config.model_folder)?;
     std::fs::create_dir(&config.model_folder)?;
 
     Ok(())
 }
 
-pub fn model_is_installed() -> color_eyre::Result<(bool, String)> {
+pub fn get_model_status() -> color_eyre::Result<ModelStatus> {
     let config = config::get_configuration()?;
     let path_buf = PathBuf::from(config.model_folder);
 
+    let parsed_model: Models = config
+        .model_name
+        .parse()
+        .map_err(|_| eyre!("Unsupported model in configuration: {}", config.model_name))?;
+    let meta = get_model_metadata(parsed_model);
+
     let cache = Cache::new(path_buf);
-    let repo = Repo::model(config.model_name.clone());
+    let repo = Repo::model(meta.repo_id.to_string());
+    let cache_repo = cache.repo(repo);
 
-    let parsed_model: Models = config.model_name.parse().unwrap();
-    let (model_tensor, _) = get_model_data(parsed_model);
+    let Some(config_path) = cache_repo.get("config.json") else {
+        return Ok(ModelStatus::NotInstalled);
+    };
 
-    if let Some(path) = cache.repo(repo).get(&model_tensor) {
-        return Ok((true, path.display().to_string()))
-    } else {
-        Ok((false, String::new()))
+    let Some(model_dir) = config_path.parent() else {
+        return Ok(ModelStatus::NotInstalled);
+    };
+
+    if !model_dir.join("tokenizer.json").is_file() {
+        return Ok(ModelStatus::NotInstalled);
+    }
+
+    for quant in [DEFAULT_QUANTIZATION, Quantization::Q8, Quantization::None] {
+        let candidate = model_dir.join(quant.filename());
+        if candidate.is_file() {
+            return Ok(ModelStatus::Installed(candidate.display().to_string()));
+        }
+    }
+
+    if model_dir.join("model.safetensors").is_file() {
+        return Ok(ModelStatus::DownloadedNeedsQuantization(
+            model_dir.to_path_buf(),
+        ));
+    }
+
+    Ok(ModelStatus::NotInstalled)
+}
+
+pub fn model_is_installed() -> color_eyre::Result<(bool, String)> {
+    match get_model_status()? {
+        ModelStatus::Installed(path) => Ok((true, path)),
+        ModelStatus::DownloadedNeedsQuantization(_) | ModelStatus::NotInstalled => {
+            Ok((false, String::new()))
+        }
     }
 }
