@@ -15,13 +15,11 @@ use crate::core::{
             get_model_metadata, warn_if_low_inference_memory,
         },
         models::{
-            base::{ModelBase, Models, Quantization},
+            base::{ModelBase, Models},
             qwen::QwenModel,
         },
     },
 };
-
-const DEFAULT_QUANTIZATION: Quantization = Quantization::Q4;
 
 fn instantiate_model(model: Models) -> Box<dyn ModelBase> {
     match model {
@@ -45,10 +43,10 @@ pub fn quantize_downloaded_model(model_dir: &Path) -> color_eyre::Result<PathBuf
     let model = instantiate_model(parsed_model);
     let device = choose_quantization_device(meta.memory_requirements)?;
 
-    let bpk_path = match model.convert_and_quantize(model_dir, DEFAULT_QUANTIZATION, &device) {
+    let bpk_path = match model.convert_and_quantize(model_dir, config.quantization, &device) {
         Ok(path) => path,
         Err(gpu_err) => {
-            let avail_ram = available_system_ram_mb();
+            let avail_ram = available_system_ram_mb()?;
             let min_ram = meta.memory_requirements.min_conversion_ram_mb;
             println!(
                 "{}",
@@ -79,7 +77,7 @@ pub fn quantize_downloaded_model(model_dir: &Path) -> color_eyre::Result<PathBuf
                 "{}",
                 "Quantizing on CPU (Flex). This may take a little longer...".yellow()
             );
-            model.convert_and_quantize(model_dir, DEFAULT_QUANTIZATION, &Device::flex())?
+            model.convert_and_quantize(model_dir, config.quantization, &Device::flex())?
         }
     };
 
@@ -88,7 +86,25 @@ pub fn quantize_downloaded_model(model_dir: &Path) -> color_eyre::Result<PathBuf
     Ok(bpk_path)
 }
 
-pub fn download_model() -> color_eyre::Result<()> {
+pub fn remove_original_weights(model_dir: &Path) -> color_eyre::Result<bool> {
+    let safetensors_path = model_dir.join("model.safetensors");
+    if !safetensors_path.exists() && std::fs::symlink_metadata(&safetensors_path).is_err() {
+        return Ok(false);
+    }
+
+    let blob_target = std::fs::canonicalize(&safetensors_path).ok();
+    std::fs::remove_file(&safetensors_path)?;
+
+    if let Some(target) = blob_target {
+        if target != safetensors_path && target.is_file() {
+            std::fs::remove_file(&target)?;
+        }
+    }
+
+    Ok(true)
+}
+
+pub fn download_model() -> color_eyre::Result<PathBuf> {
     let config = config::get_configuration()?;
     let path_buf = PathBuf::from(&config.model_folder);
 
@@ -122,9 +138,7 @@ pub fn download_model() -> color_eyre::Result<()> {
         .ok_or_else(|| eyre!("Could not determine downloaded model directory"))?
         .to_path_buf();
 
-    quantize_downloaded_model(&model_dir)?;
-
-    Ok(())
+    quantize_downloaded_model(&model_dir)
 }
 
 pub fn run(filter: Option<Vec<String>>) -> color_eyre::Result<String> {
@@ -147,14 +161,7 @@ pub fn run(filter: Option<Vec<String>>) -> color_eyre::Result<String> {
         .parse()
         .map_err(|_| eyre!("Unsupported model in configuration: {}", config.model_name))?;
     let meta = get_model_metadata(parsed_model);
-    let quant = if model_path.ends_with(Quantization::Q8.filename()) {
-        Quantization::Q8
-    } else if model_path.ends_with(Quantization::None.filename()) {
-        Quantization::None
-    } else {
-        Quantization::Q4
-    };
-    warn_if_low_inference_memory(meta.memory_requirements, quant);
+    warn_if_low_inference_memory(meta.memory_requirements, config.quantization)?;
 
     let model = instantiate_model(parsed_model);
     let output = model.run(model_path, prompt)?;
@@ -232,11 +239,9 @@ pub fn get_model_status() -> color_eyre::Result<ModelStatus> {
         return Ok(ModelStatus::NotInstalled);
     }
 
-    for quant in [DEFAULT_QUANTIZATION, Quantization::Q8, Quantization::None] {
-        let candidate = model_dir.join(quant.filename());
-        if candidate.is_file() {
-            return Ok(ModelStatus::Installed(candidate.display().to_string()));
-        }
+    let candidate = model_dir.join(config.quantization.filename());
+    if candidate.is_file() {
+        return Ok(ModelStatus::Installed(candidate.display().to_string()));
     }
 
     if model_dir.join("model.safetensors").is_file() {

@@ -1,8 +1,42 @@
+use std::path::Path;
+
 use crate::core::model::hub::{
     self, ModelStatus, clear_model_folder, get_model_status, quantize_downloaded_model,
+    remove_original_weights,
 };
 use inquire::Confirm;
 use owo_colors::OwoColorize;
+
+pub fn prompt_cleanup_original_weights(bpk_path: &Path) -> color_eyre::Result<()> {
+    let Some(model_dir) = bpk_path.parent() else {
+        return Ok(());
+    };
+
+    if !model_dir.join("model.safetensors").exists() {
+        return Ok(());
+    }
+
+    let delete_original = Confirm::new(
+        "Delete original unquantized weights (model.safetensors) to free disk space?",
+    )
+    .with_default(true)
+    .prompt()?;
+
+    if delete_original && remove_original_weights(model_dir)? {
+        println!(
+            "{}",
+            "Original unquantized weights removed from disk.".green()
+        );
+    }
+
+    Ok(())
+}
+
+pub fn install() -> color_eyre::Result<()> {
+    let bpk_path = hub::download_model()?;
+    prompt_cleanup_original_weights(&bpk_path)?;
+    Ok(())
+}
 
 pub fn render() -> color_eyre::Result<()> {
     match get_model_status()? {
@@ -20,7 +54,8 @@ pub fn render() -> color_eyre::Result<()> {
                 .prompt()?;
 
             if to_quantize {
-                quantize_downloaded_model(&model_dir)?;
+                let bpk_path = quantize_downloaded_model(&model_dir)?;
+                prompt_cleanup_original_weights(&bpk_path)?;
             }
         }
         ModelStatus::NotInstalled => {
@@ -31,7 +66,7 @@ pub fn render() -> color_eyre::Result<()> {
                 .prompt()?;
 
             if to_install {
-                hub::download_model()?;
+                install()?;
             }
         }
     }

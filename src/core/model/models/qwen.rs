@@ -64,10 +64,6 @@ impl ModelBase for QwenModel {
         }
         std::fs::rename(&tmp_output_path, &output_path)?;
 
-        if safetensors_path.is_file() {
-            std::fs::remove_file(&safetensors_path)?;
-        }
-
         Ok(output_path)
     }
 
