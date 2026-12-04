@@ -3,12 +3,26 @@ use std::path::Path;
 use inquire::{Confirm, Select, Text};
 use owo_colors::OwoColorize;
 
-use crate::core::{config, model::{hub::{delete_model, download_model, model_is_installed}, models::base::Models}};
+use crate::{
+    core::{
+        config,
+        model::{
+            hub::{
+                ModelStatus, delete_model, get_model_status, model_is_installed,
+                quantize_downloaded_model,
+            },
+            models::base::{Models, Quantization},
+        },
+    },
+    ui::model::{install as install_model, prompt_cleanup_original_weights},
+};
 
 pub fn render() -> color_eyre::Result<()> {
-    let option = Select::new("Select option to change:", 
-    ["Model", "Folder"].into())
-        .prompt()?;
+    let option = Select::new(
+        "Select option to change:",
+        ["Model", "Quantization", "Folder"].into(),
+    )
+    .prompt()?;
 
     match option {
         "Model" => {
@@ -39,10 +53,42 @@ pub fn render() -> color_eyre::Result<()> {
                     .with_default(true).prompt()?;
 
                 if confirmation {
-                    download_model()?;
+                    install_model()?;
                 }
             }
         },
+        "Quantization" => {
+            let quant_options = vec![Quantization::Q4, Quantization::Q8, Quantization::None];
+            let selected = Select::new("What quantization do you want to use?", quant_options)
+                .prompt()?;
+
+            config::set_quantization(selected)?;
+            println!(
+                "Quantization set to: {}",
+                selected.to_string().green()
+            );
+
+            match get_model_status()? {
+                ModelStatus::Installed(_) => {}
+                ModelStatus::DownloadedNeedsQuantization(model_dir) => {
+                    let confirmation = Confirm::new("Model files exist. Quantize with new setting now?")
+                        .with_default(true)
+                        .prompt()?;
+                    if confirmation {
+                        let bpk_path = quantize_downloaded_model(&model_dir)?;
+                        prompt_cleanup_original_weights(&bpk_path)?;
+                    }
+                }
+                ModelStatus::NotInstalled => {
+                    let confirmation = Confirm::new("Selected quantization is not installed. Download and quantize now?")
+                        .with_default(true)
+                        .prompt()?;
+                    if confirmation {
+                        install_model()?;
+                    }
+                }
+            }
+        }
         "Folder" => {
             let new_folder = Text::new("What's your new folder?")
                 .prompt()?;
@@ -76,6 +122,11 @@ pub fn see() -> color_eyre::Result<()> {
 
     println!("{}", "All configurations:".bold().yellow());
     println!("{}: {}", "Model name".blue(), configuration.model_name.green());
+    println!(
+        "{}: {}",
+        "Quantization".blue(),
+        configuration.quantization.to_string().green()
+    );
     println!("{}: {}", "model folder".blue(), configuration.model_folder.green());
     println!("{}", "--- Final ---".bold().yellow());
 

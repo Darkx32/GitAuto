@@ -4,7 +4,7 @@ use color_eyre::eyre::{Context, Ok};
 use git2::{DiffFormat, DiffOptions, Index, Repository, build::CheckoutBuilder};
 use owo_colors::OwoColorize;
 
-use crate::core::git::git_helper::{self, get_git_data};
+use crate::core::git::git_helper::{self, FileChange, get_git_data};
 
 pub fn commit(msg: String, is_add_all: Option<bool>) -> color_eyre::Result<String> {
     let git_data = get_git_data()?;
@@ -135,63 +135,77 @@ pub fn get_all_files_untracked() -> color_eyre::Result<Vec<String>> {
     Ok(all_files)
 }
 
-pub fn get_all_lines_changed(filter: Option<Vec<String>>) -> color_eyre::Result<Vec<String>> {
+pub fn get_all_lines_changed(
+    filter: Option<Vec<String>>,
+) -> color_eyre::Result<Vec<FileChange>> {
     let git_data = get_git_data()?;
-    let filter: Vec<String> = filter.unwrap_or_default();
+    let filter = filter.unwrap_or_default();
 
     let mut opts = DiffOptions::new();
-    let diff = git_data.repo.diff_index_to_workdir(None, Some(&mut opts))?;
+    opts.context_lines(2);
 
-    let mut all_data = Vec::new();
-    let mut current_file: Option<String> = None;
+    let diff = git_data.repo.diff_index_to_workdir(
+        None,
+        Some(&mut opts),
+    )?;
+
+    let mut files = Vec::<FileChange>::new();
 
     diff.print(DiffFormat::Patch, |delta, _hunk, line| {
-        let matches_filter = |path: Option<&Path>| {
-            if filter.is_empty() {
-                return false;
-            }
-
-            path.and_then(|p| p.to_str())
-                .map(|p| filter.iter().any(|f| f == p))
-                .unwrap_or(false)
-        };
-
         let old_path = delta.old_file().path();
         let new_path = delta.new_file().path();
+
+        let matches_filter = |path: Option<&Path>| {
+            filter.is_empty()
+                || path
+                    .and_then(|p| p.to_str())
+                    .map(|p| filter.iter().any(|f| f == p))
+                    .unwrap_or(false)
+        };
 
         if !matches_filter(old_path) && !matches_filter(new_path) {
             return true;
         }
 
-        let file_str = new_path
+        let path = new_path
             .or(old_path)
-            .and_then(|p| p.to_str())
-            .unwrap_or("unknown");
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "unknown".into());
 
-        if current_file.as_deref() != Some(file_str) {
-            current_file = Some(file_str.to_string());
+        let status = format!("{:?}", delta.status());
 
-            if let (Some(old), Some(new)) = (old_path, new_path) {
-                if old != new {
-                    all_data.push(format!(
-                        "file: {} -> {}",
-                        old.to_string_lossy(),
-                        new.to_string_lossy()
-                    ));
-                } else {
-                    all_data.push(format!("file: {}", file_str));
-                }
-            } else {
-                all_data.push(format!("file: {}", file_str));
+        let index = files.iter().position(|f| f.path == path);
+
+        let index = match index {
+            Some(index) => index,
+            None => {
+                files.push(FileChange {
+                    path,
+                    status,
+                    additions: 0,
+                    deletions: 0,
+                    changes: Vec::new(),
+                });
+
+                files.len() - 1
             }
-        }
+        };
 
-        let origin = line.origin();
-        let content = std::str::from_utf8(line.content()).unwrap_or("").trim_end();
+        let file = &mut files[index];
 
-        match origin {
-            '+' | '-' => {
-                all_data.push(format!("  {} {}", origin, content.trim_end()));
+        let content = String::from_utf8_lossy(line.content());
+
+        match line.origin() {
+            '+' => {
+                file.additions += 1;
+                file.changes.push(format!("+ {}", content.trim_end()));
+            }
+            '-' => {
+                file.deletions += 1;
+                file.changes.push(format!("- {}", content.trim_end()));
+            }
+            ' ' => {
+                file.changes.push(format!("  {}", content.trim_end()));
             }
             _ => {}
         }
@@ -199,5 +213,28 @@ pub fn get_all_lines_changed(filter: Option<Vec<String>>) -> color_eyre::Result<
         true
     })?;
 
-    Ok(all_data)
+    Ok(files)
+}
+
+pub fn prepare_diff(files: &[FileChange]) -> String {
+    let mut output = String::new();
+
+    for file in files {
+        output.push_str(&format!(
+            "FILE: {}\nSTATUS: {}\nADDED: {}\nREMOVED: {}\nCHANGES:\n",
+            file.path,
+            file.status,
+            file.additions,
+            file.deletions,
+        ));
+
+        for change in &file.changes {
+            output.push_str(change);
+            output.push('\n');
+        }
+
+        output.push('\n');
+    }
+
+    output
 }

@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-use crate::{core::model::hub, ui::{commit, config, model}};
+use crate::ui::{commit, config, model};
 
 #[derive(Parser)]
 #[command(name = "GitAuto")]
@@ -56,7 +56,7 @@ pub fn cli_handle() -> color_eyre::Result<()> {
         },
         Commands::Model { install, clear } => {
             if install {
-                hub::download_model()
+                model::install()
             } else if clear {
                 model::clear()
             } else {

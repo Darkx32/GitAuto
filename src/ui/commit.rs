@@ -17,7 +17,8 @@ enum CommitTypes {
     Style,
     Fix,
     Performance,
-    Test
+    Test,
+    Chore
 }
 
 pub fn render() -> color_eyre::Result<()> {
@@ -33,6 +34,7 @@ pub fn render() -> color_eyre::Result<()> {
         CommitTypes::Feature,
         CommitTypes::Refactor,
         CommitTypes::Docs,
+        CommitTypes::Chore,
         CommitTypes::Style,
         CommitTypes::Fix,
         CommitTypes::Performance,
@@ -138,7 +140,8 @@ impl fmt::Display for CommitTypes {
             CommitTypes::Style => write!(f, "style"),
             CommitTypes::Fix => write!(f, "fix"),
             CommitTypes::Performance => write!(f, "perf"),
-            CommitTypes::Test => write!(f, "test")
+            CommitTypes::Test => write!(f, "test"),
+            CommitTypes::Chore => write!(f, "chore")
         }
     }
 }
