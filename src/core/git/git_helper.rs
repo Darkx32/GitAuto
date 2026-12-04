@@ -1,6 +1,6 @@
 use std::{path::{Path, PathBuf}, sync::{Mutex, MutexGuard}};
 
-use color_eyre::eyre::{bail, eyre};
+use color_eyre::eyre::{Context, eyre};
 use git2::{Repository, Status};
 use once_cell::sync::OnceCell;
 
@@ -8,16 +8,21 @@ pub(super) struct GitData {
     pub(super) repo: Repository
 }
 
+#[derive(Debug)]
+pub struct FileChange {
+    pub path: String,
+    pub status: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub changes: Vec<String>,
+}
+
 static GIT_DATA: OnceCell<Mutex<GitData>> = OnceCell::new();
 
 impl GitData {
     fn new() -> color_eyre::Result<Self> {
-        let repo = match Repository::open(Path::new(".")) {
-            Ok(repo) => repo,
-            Err(_) => {
-                bail!("Not found any repository on this current folder.")
-            }
-        };
+        let repo = Repository::open(Path::new("."))
+            .wrap_err("Not found any repository on this current folder.")?;
 
         Ok(Self { repo })
     }
