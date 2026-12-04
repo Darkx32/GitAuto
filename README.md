@@ -33,5 +33,5 @@ cargo build --release
 
 - [X] Fully configurable and auto install model to use
 - [X] Generate commits using AI
-- [ ] Better performance on specified backends (CUDA, MKL, METAL, ...)
+- [X] Using Vulkan for GPUs support
 - [ ] Add new models
