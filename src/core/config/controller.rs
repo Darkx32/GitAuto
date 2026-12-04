@@ -1,12 +1,16 @@
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
+use crate::core::model::models::base::Quantization;
+
 const CONFIG_FILENAME: &str = "git_auto_config";
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct GitAutoConfig{
+pub struct GitAutoConfig {
     pub model_name: String,
-    pub model_folder: String
+    pub model_folder: String,
+    #[serde(default)]
+    pub quantization: Quantization,
 }
 
 impl Default for GitAutoConfig {
@@ -20,7 +24,8 @@ impl Default for GitAutoConfig {
 
         Self {
             model_name,
-            model_folder
+            model_folder,
+            quantization: Quantization::Q4,
         }
     }
 }
@@ -45,6 +50,15 @@ pub fn set_model(new_model: &String) -> color_eyre::Result<()> {
 pub fn set_folder(new_folder: &String) -> color_eyre::Result<()> {
     let mut config = get_configuration()?;
     config.model_folder = new_folder.into();
+
+    confy::store(CONFIG_FILENAME, None, config)?;
+
+    Ok(())
+}
+
+pub fn set_quantization(new_quant: Quantization) -> color_eyre::Result<()> {
+    let mut config = get_configuration()?;
+    config.quantization = new_quant;
 
     confy::store(CONFIG_FILENAME, None, config)?;
 

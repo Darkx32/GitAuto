@@ -4,7 +4,7 @@ use burn::tensor::{
     Device,
     wgpu::wgpu::{Backend as WgpuApiBackend, DeviceType},
 };
-use color_eyre::eyre::eyre;
+use color_eyre::eyre::{Context, eyre};
 use inquire::Confirm;
 use owo_colors::OwoColorize;
 use sysinfo::System;
@@ -109,23 +109,24 @@ pub(super) fn get_gpu_info() -> Option<GpuInfo> {
     init_backend_state().gpu.clone()
 }
 
-pub(super) fn available_system_ram_mb() -> u64 {
-    let mut sys = System::new();
+pub(super) fn available_system_ram_mb() -> color_eyre::Result<u64> {
+    let mut sys = System::new().wrap_err("Error to create sysinfo on get available ram.")?;
     sys.refresh_memory();
-    sys.available_memory() / (1024 * 1024)
+    Ok(sys.available_memory() / (1024 * 1024))
 }
 
-pub(super) fn total_system_ram_mb() -> u64 {
-    let mut sys = System::new();
+pub(super) fn total_system_ram_mb() -> color_eyre::Result<u64> {
+    let mut sys = System::new().wrap_err("Error to create sysinfo on get total ram.")?;
     sys.refresh_memory();
-    sys.total_memory() / (1024 * 1024)
+    Ok(sys.total_memory() / (1024 * 1024))
 }
 
 pub(super) fn choose_quantization_device(
     req: ModelMemoryRequirements,
 ) -> color_eyre::Result<Device> {
-    let avail_ram = available_system_ram_mb();
-    let total_ram = total_system_ram_mb();
+    let avail_ram = available_system_ram_mb()?;
+        
+    let total_ram = total_system_ram_mb()?;
 
     let Some(gpu) = get_gpu_info() else {
         if avail_ram < req.min_conversion_ram_mb {
@@ -214,10 +215,10 @@ pub(super) fn get_model_metadata(model: Models) -> ModelMetadata {
 pub(super) fn warn_if_low_inference_memory(
     req: ModelMemoryRequirements,
     quant: Quantization,
-) {
+) -> color_eyre::Result<()> {
     let required_mb = req.min_inference_mb(quant);
     if get_gpu_info().is_none() {
-        let avail = available_system_ram_mb();
+        let avail = available_system_ram_mb()?;
         if avail < required_mb {
             println!(
                 "{}",
@@ -229,6 +230,8 @@ pub(super) fn warn_if_low_inference_memory(
             );
         }
     }
+
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

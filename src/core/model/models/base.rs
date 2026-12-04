@@ -8,9 +8,11 @@ use burn::tensor::{
     Device,
     quantization::{QuantScheme, QuantValue, ScaleDtype},
 };
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Quantization {
+    #[default]
     Q4,
     Q8,
     None,
