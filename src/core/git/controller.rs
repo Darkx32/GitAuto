@@ -4,7 +4,7 @@ use color_eyre::eyre::{Context, Ok};
 use git2::{DiffFormat, DiffOptions, Index, Repository, build::CheckoutBuilder};
 use owo_colors::OwoColorize;
 
-use crate::core::git::git_helper::{self, FileChange, get_git_data};
+use crate::core::git::helper::{self, FileChange, get_git_data};
 
 pub fn commit(msg: String, is_add_all: Option<bool>) -> color_eyre::Result<String> {
     let git_data = get_git_data()?;
@@ -16,7 +16,7 @@ pub fn commit(msg: String, is_add_all: Option<bool>) -> color_eyre::Result<Strin
         add_all(&git_data.repo, &mut index).context("Error to add all")?;
     }
 
-    let has_staged = git_helper::has_staged_changes(&git_data.repo)?;
+    let has_staged = helper::has_staged_changes(&git_data.repo)?;
     if !has_staged {
         return Ok("Enough staged files has founded.".into());
     }
@@ -35,22 +35,53 @@ pub fn commit(msg: String, is_add_all: Option<bool>) -> color_eyre::Result<Strin
 }
 
 pub fn add_all(repo: &Repository, index: &mut Index) -> color_eyre::Result<()> {
-    let cb = &mut |path: &Path, _matched_spec: &[u8]| -> i32 {
-        let status = repo.status_file(path).unwrap();
+    let add_cb = &mut |path: &Path, _matched_spec: &[u8]| -> i32 {
+        let std::result::Result::Ok(status) = repo.status_file(path) else {
+            println!(
+                "{} {}",
+                "Skipped (status unavailable):".yellow(),
+                path.display()
+            );
+            return 1;
+        };
 
-        if status.contains(git2::Status::WT_MODIFIED)
-            || status.contains(git2::Status::WT_DELETED)
-            || status.contains(git2::Status::WT_NEW)
-            || status.contains(git2::Status::WT_RENAMED) 
-        {
-            println!("Add {}", path.display().green());
+        if status.contains(git2::Status::CONFLICTED) {
+            println!("{} {}", "Conflicted (not staged):".red().bold(), path.display());
+            return 1;
+        }
+
+        if status.contains(git2::Status::WT_NEW) {
+            println!("{} {}", "New:".green(), path.display().green());
+            0
+        } else if status.contains(git2::Status::WT_RENAMED) {
+            println!("{} {}", "Renamed:".cyan(), path.display().cyan());
+            0
+        } else if status.contains(git2::Status::WT_MODIFIED) {
+            println!("{} {}", "Modified:".yellow(), path.display().yellow());
+            0
+        } else if status.contains(git2::Status::WT_TYPECHANGE) {
+            println!("{} {}", "Typechange:".magenta(), path.display().magenta());
             0
         } else {
             1
         }
     };
 
-    index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, Some(cb))?;
+    let update_cb = &mut |path: &Path, _matched_spec: &[u8]| -> i32 {
+        let std::result::Result::Ok(status) = repo.status_file(path) else {
+            return 1;
+        };
+
+        if status.contains(git2::Status::WT_DELETED) {
+            println!("{} {}", "Deleted:".red(), path.display().red());
+            0
+        } else {
+            1
+        }
+    };
+
+    index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, Some(add_cb))?;
+    index.update_all(["*"].iter(), Some(update_cb))?;
     index.write()?;
 
     Ok(())
@@ -129,7 +160,7 @@ pub fn get_all_files_untracked() -> color_eyre::Result<Vec<String>> {
         }).collect();
 
     let all_files: Vec<String> = all_files?.iter().map(
-        |f| git_helper::pathbuf_to_string(f)
+        |f| helper::pathbuf_to_string(f)
     ).flatten().collect();
 
     Ok(all_files)

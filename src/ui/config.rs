@@ -7,7 +7,7 @@ use crate::{
     core::{
         config,
         model::{
-            hub::{
+            controller::{
                 ModelStatus, delete_model, get_model_status, model_is_installed,
                 quantize_downloaded_model,
             },

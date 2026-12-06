@@ -1,6 +1,6 @@
 use git2::StatusOptions;
 
-use crate::core::git::git_helper::get_git_data;
+use crate::core::git::helper::get_git_data;
 
 pub fn check_if_repo_has_changes() -> color_eyre::Result<bool> {
     let git_data = get_git_data()?;

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::core::model::hub::{
+use crate::core::model::controller::{
     self, ModelStatus, clear_model_folder, get_model_status, quantize_downloaded_model,
     remove_original_weights,
 };
@@ -33,7 +33,7 @@ pub fn prompt_cleanup_original_weights(bpk_path: &Path) -> color_eyre::Result<()
 }
 
 pub fn install() -> color_eyre::Result<()> {
-    let bpk_path = hub::download_model()?;
+    let bpk_path = controller::download_model()?;
     prompt_cleanup_original_weights(&bpk_path)?;
     Ok(())
 }

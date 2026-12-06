@@ -3,7 +3,7 @@ use core::fmt;
 use inquire::{Confirm, MultiSelect, Select, Text};
 use owo_colors::OwoColorize;
 
-use crate::core::{git::{git_check, git_controller, git_see}, model::hub};
+use crate::core::{git, model};
 
 enum CommitMethods {
     Custom,
@@ -22,7 +22,7 @@ enum CommitTypes {
 }
 
 pub fn render() -> color_eyre::Result<()> {
-    if !git_check::check_if_repo_has_changes()? {
+    if !git::check::check_if_repo_has_changes()? {
         println!("{}", "Actual directory don't have any change files".bold().red());
     }
 
@@ -50,7 +50,7 @@ pub fn render() -> color_eyre::Result<()> {
 
     let branch_name = if create_checkout {
         Text::new("What's a branch name?")
-            .with_help_message(git_see::get_actual_branch()?.as_str())
+            .with_help_message(git::see::get_actual_branch()?.as_str())
             .prompt()?
     } else { String::new() };
 
@@ -59,7 +59,7 @@ pub fn render() -> color_eyre::Result<()> {
         .prompt().expect("Not enable to find any changes on files in this directory");
 
 
-    let all_files_untracked = git_controller::get_all_files_untracked()?;
+    let all_files_untracked = git::controller::get_all_files_untracked()?;
     let choosed_files = if !add_all {
         let choosed_files = 
             MultiSelect::new("Choose files to auto track", all_files_untracked)
@@ -87,7 +87,7 @@ pub fn render() -> color_eyre::Result<()> {
             commit_msg = format!("{}: {}", commit_type, msg);
         },
         CommitMethods::Generated => {
-            let generated = hub::run(Some(choosed_files.clone()))?;
+            let generated = model::controller::run(Some(choosed_files.clone()))?;
 
             commit_msg = Text::new("Commit message(generated):")
                 .with_initial_value(&generated)
@@ -96,10 +96,10 @@ pub fn render() -> color_eyre::Result<()> {
     }
 
     if !branch_name.is_empty() {
-        git_controller::create_checkout(branch_name)?;
+        git::controller::create_checkout(branch_name)?;
     }
-    git_controller::add(choosed_files)?;
-    let result = git_controller::commit(commit_msg, add_all.into())?;
+    git::controller::add(choosed_files)?;
+    let result = git::controller::commit(commit_msg, add_all.into())?;
     println!("{}", result.green());
 
     Ok(())
@@ -107,10 +107,10 @@ pub fn render() -> color_eyre::Result<()> {
 
 pub fn render_amend() -> color_eyre::Result<()> {
     let new_msg = Text::new("Type you new message commit:")
-        .with_help_message(format!("Your old commit is '{}'", git_see::get_last_commit()?).as_str())
+        .with_help_message(format!("Your old commit is '{}'", git::see::get_last_commit()?).as_str())
         .prompt()?;
 
-    match git_controller::amend_last_commit(new_msg) {
+    match git::controller::amend_last_commit(new_msg) {
         Ok(_) => {
             println!("{}", "New commit msg has been amend.".green())
         }, 

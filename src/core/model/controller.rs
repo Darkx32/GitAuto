@@ -8,7 +8,7 @@ use owo_colors::OwoColorize;
 
 use crate::core::{
     config::{self, get_configuration},
-    git::git_controller,
+    git,
     model::{
         helper::{
             available_system_ram_mb, choose_quantization_device, create_folder_it_not_exists,
@@ -148,13 +148,13 @@ pub fn run(filter: Option<Vec<String>>) -> color_eyre::Result<String> {
     }
 
     let config = get_configuration()?;
-    let diff = git_controller::get_all_lines_changed(filter)?;
+    let diff = git::controller::get_all_lines_changed(filter)?;
 
     if diff.is_empty() {
         return Ok("chore: no changes".into());
     }
 
-    let prompt = git_controller::prepare_diff(&diff);
+    let prompt = git::controller::prepare_diff(&diff);
 
     let parsed_model: Models = config
         .model_name
