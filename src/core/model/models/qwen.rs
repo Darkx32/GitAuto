@@ -86,7 +86,7 @@ impl ModelBase for QwenModel {
 
         let system = self.prepare_prompt(prompt);
         let encoded = tokenizer
-            .encode(system, true)
+            .encode(system, false)
             .map_err(|e| eyre!("Error encoding prompt: {}", e))?;
         let prompt_tokens: Vec<u32> = encoded.get_ids().to_vec();
 

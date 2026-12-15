@@ -173,12 +173,20 @@ pub fn get_all_lines_changed(
     let filter = filter.unwrap_or_default();
 
     let mut opts = DiffOptions::new();
-    opts.context_lines(2);
+    opts.context_lines(2)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true);
 
-    let diff = git_data.repo.diff_index_to_workdir(
-        None,
-        Some(&mut opts),
-    )?;
+    let head_tree = git_data
+        .repo
+        .head()
+        .ok()
+        .and_then(|h| h.peel_to_tree().ok());
+
+    let diff = git_data
+        .repo
+        .diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
 
     let mut files = Vec::<FileChange>::new();
 
@@ -248,18 +256,48 @@ pub fn get_all_lines_changed(
 }
 
 pub fn prepare_diff(files: &[FileChange]) -> String {
+    const MAX_DIFF_CHARS: usize = 4500;
+    const LOCK_FILES: &[&str] = &[
+        "Cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "Gemfile.lock",
+        "composer.lock",
+    ];
+
     let mut output = String::new();
 
     for file in files {
-        output.push_str(&format!(
-            "FILE: {}\nSTATUS: {}\nADDED: {}\nREMOVED: {}\nCHANGES:\n",
-            file.path,
-            file.status,
-            file.additions,
-            file.deletions,
-        ));
+        let is_lockfile = Path::new(&file.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| LOCK_FILES.contains(&name))
+            .unwrap_or(false);
 
+        let header = format!(
+            "FILE: {}\nSTATUS: {}\nADDED: {}\nREMOVED: {}\n",
+            file.path, file.status, file.additions, file.deletions
+        );
+
+        if output.len() + header.len() > MAX_DIFF_CHARS {
+            output.push_str("...[diff truncated]\n");
+            break;
+        }
+        output.push_str(&header);
+
+        if is_lockfile {
+            output.push_str("CHANGES: [lockfile omitted]\n\n");
+            continue;
+        }
+
+        output.push_str("CHANGES:\n");
         for change in &file.changes {
+            if output.len() + change.len() + 1 > MAX_DIFF_CHARS {
+                output.push_str("...[truncated]\n");
+                return output;
+            }
             output.push_str(change);
             output.push('\n');
         }
