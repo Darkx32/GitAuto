@@ -104,6 +104,16 @@ pub fn remove_original_weights(model_dir: &Path) -> color_eyre::Result<bool> {
     Ok(true)
 }
 
+pub fn remove_quantized_weights(model_dir: &Path, filename: &str) -> color_eyre::Result<bool> {
+    let target = model_dir.join(filename);
+    if !target.is_file() {
+        return Ok(false);
+    }
+
+    std::fs::remove_file(&target)?;
+    Ok(true)
+}
+
 pub fn download_model() -> color_eyre::Result<PathBuf> {
     let config = config::get_configuration()?;
     let path_buf = PathBuf::from(&config.model_folder);

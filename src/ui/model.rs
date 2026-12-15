@@ -1,10 +1,12 @@
 use std::path::Path;
 
-use crate::core::model::controller::{
-    self, ModelStatus, clear_model_folder, get_model_status, quantize_downloaded_model,
-    remove_original_weights,
+use crate::core::model::{
+    controller::{
+        self, ModelStatus, clear_model_folder, get_model_status, quantize_downloaded_model,
+        remove_original_weights, remove_quantized_weights,
+    },
+    models::base::Quantization,
 };
-use inquire::Confirm;
 use owo_colors::OwoColorize;
 
 pub fn prompt_cleanup_original_weights(bpk_path: &Path) -> color_eyre::Result<()> {
@@ -16,16 +18,47 @@ pub fn prompt_cleanup_original_weights(bpk_path: &Path) -> color_eyre::Result<()
         return Ok(());
     }
 
-    let delete_original = Confirm::new(
+    let delete_original = crate::ui::confirm(
         "Delete original unquantized weights (model.safetensors) to free disk space?",
-    )
-    .with_default(true)
-    .prompt()?;
+    )?;
 
     if delete_original && remove_original_weights(model_dir)? {
         println!(
             "{}",
             "Original unquantized weights removed from disk.".green()
+        );
+    }
+
+    Ok(())
+}
+
+pub fn prompt_cleanup_old_quantization(
+    bpk_path: &Path,
+    old_quant: Quantization,
+    new_quant: Quantization,
+) -> color_eyre::Result<()> {
+    if old_quant == new_quant {
+        return Ok(());
+    }
+
+    let Some(model_dir) = bpk_path.parent() else {
+        return Ok(());
+    };
+
+    let old_filename = old_quant.filename();
+    if !model_dir.join(old_filename).is_file() {
+        return Ok(());
+    }
+
+    let delete_old = crate::ui::confirm(&format!(
+        "Delete previous quantized model ({} - {}) to free disk space?",
+        old_quant, old_filename
+    ))?;
+
+    if delete_old && remove_quantized_weights(model_dir, old_filename)? {
+        println!(
+            "{}",
+            format!("Previous quantized model ({}) removed from disk.", old_filename).green()
         );
     }
 
@@ -49,9 +82,7 @@ pub fn render() -> color_eyre::Result<()> {
                 "Model files already downloaded, quantization pending.".yellow()
             );
 
-            let to_quantize = Confirm::new("Do you wanna quantize now?")
-                .with_default(true)
-                .prompt()?;
+            let to_quantize = crate::ui::confirm("Do you wanna quantize now?")?;
 
             if to_quantize {
                 let bpk_path = quantize_downloaded_model(&model_dir)?;
@@ -61,9 +92,7 @@ pub fn render() -> color_eyre::Result<()> {
         ModelStatus::NotInstalled => {
             println!("{}", "Not installed".red());
 
-            let to_install = Confirm::new("Do you wanna install?")
-                .with_default(true)
-                .prompt()?;
+            let to_install = crate::ui::confirm("Do you wanna install?")?;
 
             if to_install {
                 install()?;

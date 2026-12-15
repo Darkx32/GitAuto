@@ -1,6 +1,6 @@
 use core::fmt;
 
-use inquire::{Confirm, MultiSelect, Select, Text};
+use inquire::{MultiSelect, Select, Text};
 use owo_colors::OwoColorize;
 
 use crate::core::{git, model};
@@ -44,9 +44,7 @@ pub fn render() -> color_eyre::Result<()> {
     let commit_method = Select::new("What's method to commit message?", commit_methods_options)
         .prompt()?;
 
-    let create_checkout = Confirm::new("Do you want create a new branch?")
-        .with_default(true)
-        .prompt()?;
+    let create_checkout = crate::ui::confirm("Do you want create a new branch?")?;
 
     let branch_name = if create_checkout {
         Text::new("What's a branch name?")
@@ -54,9 +52,7 @@ pub fn render() -> color_eyre::Result<()> {
             .prompt()?
     } else { String::new() };
 
-    let add_all = Confirm::new("Add all files to commit?")
-        .with_default(true)
-        .prompt().expect("Not enable to find any changes on files in this directory");
+    let add_all = crate::ui::confirm("Add all files to commit?")?;
 
 
     let all_files_untracked = git::controller::get_all_files_untracked()?;
