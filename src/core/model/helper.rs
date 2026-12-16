@@ -6,12 +6,13 @@ use burn::tensor::{
 };
 use color_eyre::eyre::{Context, eyre};
 use inquire::Confirm;
+use once_cell::sync::OnceCell;
 use owo_colors::OwoColorize;
 use sysinfo::System;
 
 use crate::core::model::models::{
     base::{ModelBase, ModelMemoryRequirements, Models, Quantization},
-    qwen::QwenModel,
+    qwen::{Qwen0_5B, Qwen1_5B, Qwen3B},
 };
 
 #[derive(Debug, Clone)]
@@ -30,6 +31,7 @@ struct BackendState {
 }
 
 static BACKEND_STATE: OnceLock<BackendState> = OnceLock::new();
+static TOTAL_SYSTEM_RAM_MB: OnceCell<u64> = OnceCell::new();
 
 pub(super) fn create_folder_it_not_exists(folder: &PathBuf) -> color_eyre::Result<()> {
     if !folder.is_dir() {
@@ -57,7 +59,8 @@ fn init_backend_state() -> &'static BackendState {
                     };
                 }
 
-                let (vram_free_mb, vram_total_mb) = detect_vram_mb(info.vendor, info.device);
+                let (vram_free_mb, vram_total_mb) =
+                    detect_vram_mb(info.device_type, info.vendor, info.device);
 
                 match vram_total_mb {
                     Some(total) => println!(
@@ -116,9 +119,13 @@ pub(super) fn available_system_ram_mb() -> color_eyre::Result<u64> {
 }
 
 pub(super) fn total_system_ram_mb() -> color_eyre::Result<u64> {
-    let mut sys = System::new().wrap_err("Error to create sysinfo on get total ram.")?;
-    sys.refresh_memory();
-    Ok(sys.total_memory() / (1024 * 1024))
+    TOTAL_SYSTEM_RAM_MB
+        .get_or_try_init(|| {
+            let mut sys = System::new().wrap_err("Error to create sysinfo on get total ram.")?;
+            sys.refresh_memory();
+            Ok(sys.total_memory() / (1024 * 1024))
+        })
+        .copied()
 }
 
 pub(super) fn choose_quantization_device(
@@ -204,10 +211,20 @@ pub(super) struct ModelMetadata {
 
 pub(super) fn get_model_metadata(model: Models) -> ModelMetadata {
     match model {
-        Models::Qwen => ModelMetadata {
-            repo_id: QwenModel::repo_id(),
-            required_files: QwenModel::required_download_files(),
-            memory_requirements: QwenModel::memory_requirements(),
+        Models::Qwen0_5B => ModelMetadata {
+            repo_id: Qwen0_5B::repo_id(),
+            required_files: Qwen0_5B::required_download_files(),
+            memory_requirements: Qwen0_5B::memory_requirements(),
+        },
+        Models::Qwen1_5B => ModelMetadata {
+            repo_id: Qwen1_5B::repo_id(),
+            required_files: Qwen1_5B::required_download_files(),
+            memory_requirements: Qwen1_5B::memory_requirements(),
+        },
+        Models::Qwen3B => ModelMetadata {
+            repo_id: Qwen3B::repo_id(),
+            required_files: Qwen3B::required_download_files(),
+            memory_requirements: Qwen3B::memory_requirements(),
         },
     }
 }
@@ -234,8 +251,31 @@ pub(super) fn warn_if_low_inference_memory(
     Ok(())
 }
 
+fn detect_vram_mb(
+    device_type: DeviceType,
+    vendor_id: u32,
+    device_id: u32,
+) -> (Option<u64>, Option<u64>) {
+    if device_type != DeviceType::DiscreteGpu {
+        return (None, None);
+    }
+
+    if let Ok(gpu) = gfxinfo::active_gpu() {
+        let info = gpu.info();
+        let total_bytes = info.total_vram();
+        if total_bytes > 0 {
+            let used_bytes = info.used_vram();
+            let total_mb = total_bytes / (1024 * 1024);
+            let free_mb = total_bytes.saturating_sub(used_bytes) / (1024 * 1024);
+            return (Some(free_mb), Some(total_mb));
+        }
+    }
+
+    detect_linux_amd_vram_mb(vendor_id, device_id)
+}
+
 #[cfg(target_os = "linux")]
-fn detect_vram_mb(vendor_id: u32, device_id: u32) -> (Option<u64>, Option<u64>) {
+fn detect_linux_amd_vram_mb(vendor_id: u32, device_id: u32) -> (Option<u64>, Option<u64>) {
     let Ok(entries) = fs::read_dir("/sys/class/drm") else {
         return (None, None);
     };
@@ -277,6 +317,6 @@ fn detect_vram_mb(vendor_id: u32, device_id: u32) -> (Option<u64>, Option<u64>) 
 }
 
 #[cfg(not(target_os = "linux"))]
-fn detect_vram_mb(_vendor_id: u32, _device_id: u32) -> (Option<u64>, Option<u64>) {
+fn detect_linux_amd_vram_mb(_vendor_id: u32, _device_id: u32) -> (Option<u64>, Option<u64>) {
     (None, None)
 }

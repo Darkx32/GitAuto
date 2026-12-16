@@ -8,7 +8,7 @@ use owo_colors::OwoColorize;
 
 use crate::core::{
     config::{self, get_configuration},
-    git::git_controller,
+    git,
     model::{
         helper::{
             available_system_ram_mb, choose_quantization_device, create_folder_it_not_exists,
@@ -16,14 +16,16 @@ use crate::core::{
         },
         models::{
             base::{ModelBase, Models},
-            qwen::QwenModel,
+            qwen::{Qwen0_5B, Qwen1_5B, Qwen3B},
         },
     },
 };
 
 fn instantiate_model(model: Models) -> Box<dyn ModelBase> {
     match model {
-        Models::Qwen => Box::new(QwenModel),
+        Models::Qwen0_5B => Box::new(Qwen0_5B),
+        Models::Qwen1_5B => Box::new(Qwen1_5B),
+        Models::Qwen3B => Box::new(Qwen3B),
     }
 }
 
@@ -86,21 +88,58 @@ pub fn quantize_downloaded_model(model_dir: &Path) -> color_eyre::Result<PathBuf
     Ok(bpk_path)
 }
 
+pub fn has_original_weights(model_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(model_dir) else {
+        return false;
+    };
+
+    entries.flatten().any(|entry| {
+        entry
+            .path()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext == "safetensors")
+            .unwrap_or(false)
+    })
+}
+
 pub fn remove_original_weights(model_dir: &Path) -> color_eyre::Result<bool> {
-    let safetensors_path = model_dir.join("model.safetensors");
-    if !safetensors_path.exists() && std::fs::symlink_metadata(&safetensors_path).is_err() {
-        return Ok(false);
-    }
+    let entries = std::fs::read_dir(model_dir)?;
+    let mut removed_any = false;
 
-    let blob_target = std::fs::canonicalize(&safetensors_path).ok();
-    std::fs::remove_file(&safetensors_path)?;
+    for entry in entries {
+        let path = entry?.path();
+        let is_safetensors = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext == "safetensors")
+            .unwrap_or(false);
 
-    if let Some(target) = blob_target {
-        if target != safetensors_path && target.is_file() {
-            std::fs::remove_file(&target)?;
+        if !is_safetensors {
+            continue;
+        }
+
+        let blob_target = std::fs::canonicalize(&path).ok();
+        std::fs::remove_file(&path)?;
+        removed_any = true;
+
+        if let Some(target) = blob_target {
+            if target != path && target.is_file() {
+                std::fs::remove_file(&target)?;
+            }
         }
     }
 
+    Ok(removed_any)
+}
+
+pub fn remove_quantized_weights(model_dir: &Path, filename: &str) -> color_eyre::Result<bool> {
+    let target = model_dir.join(filename);
+    if !target.is_file() {
+        return Ok(false);
+    }
+
+    std::fs::remove_file(&target)?;
     Ok(true)
 }
 
@@ -141,20 +180,20 @@ pub fn download_model() -> color_eyre::Result<PathBuf> {
     quantize_downloaded_model(&model_dir)
 }
 
-pub fn run(filter: Option<Vec<String>>) -> color_eyre::Result<String> {
+pub fn run(filter: Option<&[String]>) -> color_eyre::Result<String> {
     let (is_installed, model_path) = model_is_installed()?;
     if !is_installed {
         return Err(eyre!("{}", "Model not found.".red()));
     }
 
     let config = get_configuration()?;
-    let diff = git_controller::get_all_lines_changed(filter)?;
+    let diff = git::controller::get_all_lines_changed(filter)?;
 
     if diff.is_empty() {
         return Ok("chore: no changes".into());
     }
 
-    let prompt = git_controller::prepare_diff(&diff);
+    let prompt = git::controller::prepare_diff(&diff, None);
 
     let parsed_model: Models = config
         .model_name
@@ -167,6 +206,43 @@ pub fn run(filter: Option<Vec<String>>) -> color_eyre::Result<String> {
     let output = model.run(model_path, prompt)?;
 
     Ok(output)
+}
+
+pub fn run_batch(groups: &[git::controller::CommitGroup]) -> color_eyre::Result<Vec<String>> {
+    let (is_installed, model_path) = model_is_installed()?;
+    if !is_installed {
+        return Err(eyre!("{}", "Model not found.".red()));
+    }
+
+    let config = get_configuration()?;
+    let parsed_model: Models = config
+        .model_name
+        .parse()
+        .map_err(|_| eyre!("Unsupported model in configuration: {}", config.model_name))?;
+    let meta = get_model_metadata(parsed_model);
+    warn_if_low_inference_memory(meta.memory_requirements, config.quantization)?;
+
+    let mut active_indices = Vec::new();
+    let mut prompts = Vec::new();
+    let mut outputs = vec![String::from("chore: no changes"); groups.len()];
+
+    for (idx, group) in groups.iter().enumerate() {
+        let diff = git::controller::get_all_lines_changed(Some(&group.files))?;
+        if !diff.is_empty() {
+            active_indices.push(idx);
+            prompts.push(git::controller::prepare_diff(&diff, Some(&group.label)));
+        }
+    }
+
+    if !prompts.is_empty() {
+        let model = instantiate_model(parsed_model);
+        let generated = model.run_batch(model_path, prompts)?;
+        for (idx, msg) in active_indices.into_iter().zip(generated) {
+            outputs[idx] = msg;
+        }
+    }
+
+    Ok(outputs)
 }
 
 pub fn delete_model(start: String, target: String) -> color_eyre::Result<()> {
@@ -244,7 +320,13 @@ pub fn get_model_status() -> color_eyre::Result<ModelStatus> {
         return Ok(ModelStatus::Installed(candidate.display().to_string()));
     }
 
-    if model_dir.join("model.safetensors").is_file() {
+    let all_weights_present = meta
+        .required_files
+        .iter()
+        .filter(|f| f.ends_with(".safetensors"))
+        .all(|f| model_dir.join(f).is_file());
+
+    if all_weights_present {
         return Ok(ModelStatus::DownloadedNeedsQuantization(
             model_dir.to_path_buf(),
         ));

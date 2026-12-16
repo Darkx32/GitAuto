@@ -1,21 +1,59 @@
+use core::fmt;
 use std::path::Path;
 
-use inquire::{Confirm, Select, Text};
+use inquire::{Select, Text};
 use owo_colors::OwoColorize;
 
 use crate::{
     core::{
         config,
         model::{
-            hub::{
+            controller::{
                 ModelStatus, delete_model, get_model_status, model_is_installed,
                 quantize_downloaded_model,
             },
-            models::base::{Models, Quantization},
+            models::base::{ModelFamily, Models, Quantization},
         },
     },
-    ui::model::{install as install_model, prompt_cleanup_original_weights},
+    ui::model::{
+        install as install_model, prompt_cleanup_old_quantization,
+        prompt_cleanup_original_weights,
+    },
 };
+
+enum ModelChoice {
+    Model(Models),
+    Back,
+}
+
+impl fmt::Display for ModelChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModelChoice::Model(model) => write!(f, "{}", model.display_label()),
+            ModelChoice::Back => write!(f, "← Back"),
+        }
+    }
+}
+
+fn select_model() -> color_eyre::Result<Models> {
+    loop {
+        let family = Select::new("Select model family:", ModelFamily::all().to_vec()).prompt()?;
+
+        let mut choices: Vec<ModelChoice> = family
+            .models()
+            .iter()
+            .copied()
+            .map(ModelChoice::Model)
+            .collect();
+        choices.push(ModelChoice::Back);
+
+        let selected = Select::new(&format!("Select {} model:", family), choices).prompt()?;
+        match selected {
+            ModelChoice::Model(model) => return Ok(model),
+            ModelChoice::Back => continue,
+        }
+    }
+}
 
 pub fn render() -> color_eyre::Result<()> {
     let option = Select::new(
@@ -26,17 +64,11 @@ pub fn render() -> color_eyre::Result<()> {
 
     match option {
         "Model" => {
-            let model_options = vec![
-                Models::Qwen
-            ];
-
-            let option = Select::new("What model do you want use?", model_options)
-                .prompt()?;
+            let option = select_model()?;
 
             let (older_is_installed, older_path) = model_is_installed()?;
             if older_is_installed {
-                let confirmation = Confirm::new("Delete old model installed on system?")
-                    .with_default(true).prompt()?;
+                let confirmation = crate::ui::confirm("Delete old model installed on system?")?;
 
                 if confirmation {
                     let config = config::get_configuration()?;
@@ -49,8 +81,7 @@ pub fn render() -> color_eyre::Result<()> {
             config::set_model(&option.to_string())?;
             let (actual_is_installed, _) = model_is_installed()?;
             if !actual_is_installed {
-                let confirmation = Confirm::new("Download new model?")
-                    .with_default(true).prompt()?;
+                let confirmation = crate::ui::confirm("Download new model?")?;
 
                 if confirmation {
                     install_model()?;
@@ -58,6 +89,7 @@ pub fn render() -> color_eyre::Result<()> {
             }
         },
         "Quantization" => {
+            let old_quant = config::get_configuration()?.quantization;
             let quant_options = vec![Quantization::Q4, Quantization::Q8, Quantization::None];
             let selected = Select::new("What quantization do you want to use?", quant_options)
                 .prompt()?;
@@ -69,22 +101,53 @@ pub fn render() -> color_eyre::Result<()> {
             );
 
             match get_model_status()? {
-                ModelStatus::Installed(_) => {}
+                ModelStatus::Installed(path) => {
+                    println!(
+                        "{} ({})",
+                        format!("{} model is already generated.", selected).green(),
+                        path.blue()
+                    );
+                    prompt_cleanup_old_quantization(Path::new(&path), old_quant, selected)?;
+                }
                 ModelStatus::DownloadedNeedsQuantization(model_dir) => {
-                    let confirmation = Confirm::new("Model files exist. Quantize with new setting now?")
-                        .with_default(true)
-                        .prompt()?;
+                    let confirmation = crate::ui::confirm(&format!(
+                        "Selected quantization ({}) is not generated yet, but original weights exist. Generate now?",
+                        selected
+                    ))?;
                     if confirmation {
                         let bpk_path = quantize_downloaded_model(&model_dir)?;
+                        prompt_cleanup_old_quantization(&bpk_path, old_quant, selected)?;
                         prompt_cleanup_original_weights(&bpk_path)?;
+                    } else {
+                        println!(
+                            "{}",
+                            format!(
+                                "Warning: {} is not generated yet. Generate it before running commit generation.",
+                                selected
+                            )
+                            .yellow()
+                        );
                     }
                 }
                 ModelStatus::NotInstalled => {
-                    let confirmation = Confirm::new("Selected quantization is not installed. Download and quantize now?")
-                        .with_default(true)
-                        .prompt()?;
+                    let confirmation = crate::ui::confirm(&format!(
+                        "Selected quantization ({}) is not generated yet (original weights not found on disk). Download weights and generate now?",
+                        selected
+                    ))?;
                     if confirmation {
                         install_model()?;
+                        if let ModelStatus::Installed(path) = get_model_status()? {
+                            prompt_cleanup_old_quantization(Path::new(&path), old_quant, selected)?;
+                        }
+                    } else {
+                        println!(
+                            "{}",
+                            format!(
+                                "Warning: {} is not generated yet. Run `gitauto model` or switch back quantization before generating commits.",
+                                selected
+                            )
+                            .yellow()
+                        );
                     }
                 }
             }

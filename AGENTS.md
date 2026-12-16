@@ -8,8 +8,8 @@ Diretrizes obrigatórias e arquitetura do repositório **`GitAuto`**.
 - **Estilo Monolítico Segmentado**: Binário único com responsabilidades isoladas por pasta:
   - `src/main.rs` / `src/arg.rs`: Ponto de entrada e roteamento de CLI (`clap`).
   - `src/ui/`: Camada de interação com o usuário (`commit.rs`, `config.rs`, `model.rs`).
-  - `src/core/model/`: Ciclo de vida dos modelos (`hub.rs`, `helper.rs` e `models/` com trait `ModelBase` + arquiteturas em `burn`).
-  - `src/core/git/`: Operações Git via `git2` (`git_check.rs`, `git_controller.rs`, `git_helper.rs`, `git_see.rs`).
+  - `src/core/model/`: Ciclo de vida dos modelos (`controller.rs`, `helper.rs` e `models/` com trait `ModelBase` + arquiteturas em `burn`).
+  - `src/core/git/`: Operações Git via `git2` (`check.rs`, `controller.rs`, `helper.rs`, `see.rs`).
   - `src/core/config/`: Persistência de configurações locais (`confy`).
   - `prompts/`: Templates de prompt por modelo.
 
@@ -34,3 +34,9 @@ Diretrizes obrigatórias e arquitetura do repositório **`GitAuto`**.
 
 ## 5. Prompts Protegidos
 - **Não mexa nos arquivos da pasta `prompts/`** (como `prompts/qwen.txt`) a menos que o usuário peça explicitamente.
+
+## 6. Dependências e Tamanho do Binário
+- **Evite manter muita coisa "na mão"**: para problemas de infraestrutura, sistema ou hardware, o uso de **bibliotecas consolidadas e muito usadas na comunidade** deve ser sempre a primeira opção.
+- **Apresente as opções ao usuário**: antes de adotar uma nova dependência, informe sempre quais opções existem como base (com prós, contras e impacto esperado).
+- **Atenção ao tamanho do binário final**: avalie o impacto no build `--release`, dê preferência a crates enxutas e utilize *feature flags* para evitar código desnecessário.
+- **Manter `hf-hub` fixado na versão `0.5.0`**: essa crate é usada exclusivamente para download de modelos; **não atualize** nem sugira atualizar a versão do `hf-hub`, a menos que o Hugging Face altere algum endpoint/autenticação que quebre a `0.5.0` ou surja alguma correção crítica de segurança nela ou no `ureq` que afete o download.

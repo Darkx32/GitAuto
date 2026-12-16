@@ -1,17 +1,22 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use burn::{
-    module::{Module, ModuleMapper, Param},
+    module::Module,
     nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, RmsNorm, RmsNormConfig},
     store::{BurnpackStore, ModuleSnapshot, PyTorchToBurnAdapter, SafetensorsStore},
     tensor::{
-        DType, Device, Int, Tensor, TensorData,
+        DType, Device, Int, Tensor,
         activation::{silu, softmax},
-        quantization::{Calibration, QuantScheme, compute_q_params, compute_range},
+        quantization::QuantScheme,
     },
 };
 use color_eyre::eyre::eyre;
 use serde::Deserialize;
+
+use super::arch_helper::{
+    FloatCastMapper, KvCache, LinearWeightQuantizer, apply_rope, causal_mask, linear_forward,
+    repeat_kv, rope_cos_sin,
+};
 
 fn default_max_position_embeddings() -> usize {
     32768
@@ -69,39 +74,6 @@ impl Qwen2Config {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct KvCache {
-    layers: Vec<Option<(Tensor<4>, Tensor<4>)>>,
-}
-
-impl KvCache {
-    pub fn new(num_layers: usize) -> Self {
-        Self {
-            layers: vec![None; num_layers],
-        }
-    }
-
-    pub fn seq_len(&self) -> usize {
-        self.layers
-            .first()
-            .and_then(|l| l.as_ref())
-            .map(|(k, _)| k.dims()[2])
-            .unwrap_or(0)
-    }
-
-    pub fn append(&mut self, layer_idx: usize, k: Tensor<4>, v: Tensor<4>) -> (Tensor<4>, Tensor<4>) {
-        let (next_k, next_v) = match self.layers[layer_idx].take() {
-            Some((prev_k, prev_v)) => (
-                Tensor::cat(vec![prev_k, k], 2),
-                Tensor::cat(vec![prev_v, v], 2),
-            ),
-            None => (k, v),
-        };
-        self.layers[layer_idx] = Some((next_k.clone(), next_v.clone()));
-        (next_k, next_v)
-    }
-}
-
 #[derive(Module, Debug)]
 pub struct Qwen2Attention {
     pub q_proj: Linear,
@@ -143,6 +115,8 @@ impl Qwen2Attention {
     fn forward(
         &self,
         x: Tensor<3>,
+        cos: &Tensor<4>,
+        sin: &Tensor<4>,
         start_pos: usize,
         layer_idx: usize,
         cache: &mut KvCache,
@@ -160,8 +134,7 @@ impl Qwen2Attention {
             .reshape([batch, seq_len, self.num_kv_heads, self.head_dim])
             .swap_dims(1, 2);
 
-        let (cos, sin) = rope_cos_sin(seq_len, self.head_dim, start_pos, self.rope_theta, &device);
-        let q = apply_rope(q, cos.clone(), sin.clone());
+        let q = apply_rope(q, cos, sin);
         let k = apply_rope(k, cos, sin);
 
         let (k, v) = cache.append(layer_idx, k, v);
@@ -242,13 +215,17 @@ impl Qwen2DecoderLayer {
     fn forward(
         &self,
         x: Tensor<3>,
+        cos: &Tensor<4>,
+        sin: &Tensor<4>,
         start_pos: usize,
         layer_idx: usize,
         cache: &mut KvCache,
     ) -> Tensor<3> {
         let residual = x.clone();
         let normed = self.input_layernorm.forward(x);
-        let attn_out = self.self_attn.forward(normed, start_pos, layer_idx, cache);
+        let attn_out = self
+            .self_attn
+            .forward(normed, cos, sin, start_pos, layer_idx, cache);
         let h = residual + attn_out;
 
         let residual = h.clone();
@@ -281,8 +258,19 @@ impl Qwen2ForCausalLM {
         let mut hidden = self.model.embed_tokens.forward(input_ids);
         let [batch, seq_len, hidden_size] = hidden.dims();
 
-        for (layer_idx, layer) in self.model.layers.iter().enumerate() {
-            hidden = layer.forward(hidden, start_pos, layer_idx, cache);
+        if let Some(first_layer) = self.model.layers.first() {
+            let device = hidden.device();
+            let (cos, sin) = rope_cos_sin(
+                seq_len,
+                first_layer.self_attn.head_dim,
+                start_pos,
+                first_layer.self_attn.rope_theta,
+                &device,
+            );
+
+            for (layer_idx, layer) in self.model.layers.iter().enumerate() {
+                hidden = layer.forward(hidden, &cos, &sin, start_pos, layer_idx, cache);
+            }
         }
 
         let hidden = self.model.norm.forward(hidden);
@@ -299,21 +287,30 @@ impl Qwen2ForCausalLM {
         }
     }
 
-    pub fn load_safetensors(mut self, path: &Path) -> color_eyre::Result<Self> {
-        let mut store = SafetensorsStore::from_file(path)
-            .with_from_adapter(PyTorchToBurnAdapter)
-            .validate(true);
+    pub fn load_safetensors_files(mut self, paths: &[PathBuf]) -> color_eyre::Result<Self> {
+        let is_sharded = paths.len() > 1;
 
-        let result = self
-            .load_from(&mut store)
-            .map_err(|e| eyre!("Failed to load safetensors from {}: {:?}", path.display(), e))?;
+        for path in paths {
+            let mut store = SafetensorsStore::from_file(path)
+                .with_from_adapter(PyTorchToBurnAdapter)
+                .validate(!is_sharded)
+                .allow_partial(is_sharded);
 
-        if !result.errors.is_empty() {
-            return Err(eyre!(
-                "Errors loading safetensors from {}: {:?}",
-                path.display(),
-                result.errors
-            ));
+            let result = self.load_from(&mut store).map_err(|e| {
+                eyre!(
+                    "Failed to load safetensors from {}: {:?}",
+                    path.display(),
+                    e
+                )
+            })?;
+
+            if !result.errors.is_empty() {
+                return Err(eyre!(
+                    "Errors loading safetensors from {}: {:?}",
+                    path.display(),
+                    result.errors
+                ));
+            }
         }
 
         let mut caster = FloatCastMapper { target: DType::F32 };
@@ -321,10 +318,7 @@ impl Qwen2ForCausalLM {
     }
 
     pub fn quantize_linear_weights(self, scheme: QuantScheme) -> Self {
-        let mut mapper = LinearWeightQuantizer {
-            path: Vec::new(),
-            scheme,
-        };
+        let mut mapper = LinearWeightQuantizer::new(scheme);
         self.map(&mut mapper)
     }
 
@@ -355,134 +349,4 @@ impl Qwen2ForCausalLM {
 
         Ok(self)
     }
-}
-
-struct FloatCastMapper {
-    target: DType,
-}
-
-impl ModuleMapper for FloatCastMapper {
-    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        param.map(|tensor| {
-            let dtype = tensor.dtype();
-            if dtype != self.target && !matches!(dtype, DType::QFloat(_)) {
-                tensor.cast(self.target)
-            } else {
-                tensor
-            }
-        })
-    }
-}
-
-struct LinearWeightQuantizer {
-    path: Vec<String>,
-    scheme: QuantScheme,
-}
-
-impl ModuleMapper for LinearWeightQuantizer {
-    fn enter_module(&mut self, name: &str, _container_type: &str) {
-        self.path.push(name.to_string());
-    }
-
-    fn exit_module(&mut self, _name: &str, _container_type: &str) {
-        self.path.pop();
-    }
-
-    fn map_float<const D: usize>(&mut self, param: Param<Tensor<D>>) -> Param<Tensor<D>> {
-        let is_embedding = self.path.iter().any(|p| p == "embed_tokens");
-        if D == 2 && !is_embedding {
-            let block_cols = self
-                .scheme
-                .block_size()
-                .and_then(|b| b.as_slice().last().copied())
-                .unwrap_or(1) as usize;
-            return param.map(|tensor| {
-                if tensor.dims()[D - 1] % block_cols != 0 {
-                    return tensor;
-                }
-                let range = compute_range(&self.scheme, &tensor, &Calibration::MinMax);
-                let qparams = compute_q_params(&self.scheme, range);
-                tensor.quantize(&self.scheme, qparams)
-            });
-        }
-
-        param
-    }
-}
-
-fn linear_forward<const D: usize>(layer: &Linear, input: Tensor<D>) -> Tensor<D> {
-    let weight = layer.weight.val();
-    let weight = if matches!(weight.dtype(), DType::QFloat(_)) {
-        weight.dequantize()
-    } else {
-        weight
-    };
-    let bias = layer.bias.as_ref().map(|b| b.val());
-    burn::tensor::module::linear(input, weight, bias)
-}
-
-fn rope_cos_sin(
-    seq_len: usize,
-    head_dim: usize,
-    start_pos: usize,
-    rope_theta: f64,
-    device: &Device,
-) -> (Tensor<4>, Tensor<4>) {
-    let half = head_dim / 2;
-    let inv_freq: Vec<f64> = (0..half)
-        .map(|i| 1.0 / rope_theta.powf((2 * i) as f64 / head_dim as f64))
-        .collect();
-
-    let mut cos_vals = Vec::with_capacity(seq_len * head_dim);
-    let mut sin_vals = Vec::with_capacity(seq_len * head_dim);
-
-    for pos in start_pos..(start_pos + seq_len) {
-        for &freq in &inv_freq {
-            let angle = (pos as f64) * freq;
-            cos_vals.push(angle.cos() as f32);
-            sin_vals.push(angle.sin() as f32);
-        }
-        for &freq in &inv_freq {
-            let angle = (pos as f64) * freq;
-            cos_vals.push(angle.cos() as f32);
-            sin_vals.push(angle.sin() as f32);
-        }
-    }
-
-    let cos = Tensor::from_data(TensorData::new(cos_vals, [1, 1, seq_len, head_dim]), device);
-    let sin = Tensor::from_data(TensorData::new(sin_vals, [1, 1, seq_len, head_dim]), device);
-    (cos, sin)
-}
-
-fn apply_rope(x: Tensor<4>, cos: Tensor<4>, sin: Tensor<4>) -> Tensor<4> {
-    let [batch, heads, seq_len, head_dim] = x.dims();
-    let half = head_dim / 2;
-    let x1 = x.clone().slice([0..batch, 0..heads, 0..seq_len, 0..half]);
-    let x2 = x.clone().slice([0..batch, 0..heads, 0..seq_len, half..head_dim]);
-    let rotated = Tensor::cat(vec![-x2, x1], 3);
-    x * cos + rotated * sin
-}
-
-fn repeat_kv(x: Tensor<4>, num_heads: usize, num_kv_heads: usize) -> Tensor<4> {
-    let groups = num_heads / num_kv_heads;
-    if groups == 1 {
-        return x;
-    }
-    let [batch, _, seq_len, head_dim] = x.dims();
-    x.unsqueeze_dim::<5>(2)
-        .expand([batch, num_kv_heads, groups, seq_len, head_dim])
-        .reshape([batch, num_heads, seq_len, head_dim])
-}
-
-fn causal_mask(seq_len: usize, total_seq: usize, start_pos: usize, device: &Device) -> Tensor<4> {
-    let mut mask = vec![0.0f32; seq_len * total_seq];
-    for i in 0..seq_len {
-        let query_pos = start_pos + i;
-        for j in 0..total_seq {
-            if j > query_pos {
-                mask[i * total_seq + j] = -1e9f32;
-            }
-        }
-    }
-    Tensor::from_data(TensorData::new(mask, [1, 1, seq_len, total_seq]), device)
 }
