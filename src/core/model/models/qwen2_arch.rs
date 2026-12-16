@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use burn::{
     module::Module,
@@ -287,21 +287,30 @@ impl Qwen2ForCausalLM {
         }
     }
 
-    pub fn load_safetensors(mut self, path: &Path) -> color_eyre::Result<Self> {
-        let mut store = SafetensorsStore::from_file(path)
-            .with_from_adapter(PyTorchToBurnAdapter)
-            .validate(true);
+    pub fn load_safetensors_files(mut self, paths: &[PathBuf]) -> color_eyre::Result<Self> {
+        let is_sharded = paths.len() > 1;
 
-        let result = self
-            .load_from(&mut store)
-            .map_err(|e| eyre!("Failed to load safetensors from {}: {:?}", path.display(), e))?;
+        for path in paths {
+            let mut store = SafetensorsStore::from_file(path)
+                .with_from_adapter(PyTorchToBurnAdapter)
+                .validate(!is_sharded)
+                .allow_partial(is_sharded);
 
-        if !result.errors.is_empty() {
-            return Err(eyre!(
-                "Errors loading safetensors from {}: {:?}",
-                path.display(),
-                result.errors
-            ));
+            let result = self.load_from(&mut store).map_err(|e| {
+                eyre!(
+                    "Failed to load safetensors from {}: {:?}",
+                    path.display(),
+                    e
+                )
+            })?;
+
+            if !result.errors.is_empty() {
+                return Err(eyre!(
+                    "Errors loading safetensors from {}: {:?}",
+                    path.display(),
+                    result.errors
+                ));
+            }
         }
 
         let mut caster = FloatCastMapper { target: DType::F32 };

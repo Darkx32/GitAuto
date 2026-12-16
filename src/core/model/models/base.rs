@@ -74,14 +74,53 @@ impl ModelMemoryRequirements {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Models {
+pub enum ModelFamily {
     Qwen,
+}
+
+impl ModelFamily {
+    pub fn all() -> &'static [ModelFamily] {
+        &[ModelFamily::Qwen]
+    }
+
+    pub fn models(&self) -> &'static [Models] {
+        match self {
+            ModelFamily::Qwen => &[Models::Qwen0_5B, Models::Qwen1_5B, Models::Qwen3B],
+        }
+    }
+}
+
+impl fmt::Display for ModelFamily {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ModelFamily::Qwen => write!(f, "Qwen"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Models {
+    Qwen0_5B,
+    Qwen1_5B,
+    Qwen3B,
+}
+
+impl Models {
+    pub fn display_label(&self) -> &'static str {
+        match self {
+            Models::Qwen0_5B => "Qwen2.5 0.5B",
+            Models::Qwen1_5B => "Qwen2.5 1.5B (default)",
+            Models::Qwen3B => "Qwen2.5 3B",
+        }
+    }
 }
 
 impl fmt::Display for Models {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Models::Qwen => write!(f, "Qwen/Qwen2.5-0.5B-Instruct"),
+            Models::Qwen0_5B => write!(f, "Qwen/Qwen2.5-0.5B-Instruct"),
+            Models::Qwen1_5B => write!(f, "Qwen/Qwen2.5-1.5B-Instruct"),
+            Models::Qwen3B => write!(f, "Qwen/Qwen2.5-3B-Instruct"),
         }
     }
 }
@@ -92,8 +131,10 @@ impl FromStr for Models {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
             "Qwen/Qwen2.5-0.5B-Instruct" | "bartowski/Qwen2.5-0.5B-Instruct-GGUF" => {
-                Ok(Models::Qwen)
+                Ok(Models::Qwen0_5B)
             }
+            "Qwen/Qwen2.5-1.5B-Instruct" => Ok(Models::Qwen1_5B),
+            "Qwen/Qwen2.5-3B-Instruct" => Ok(Models::Qwen3B),
             _ => Err(()),
         }
     }
@@ -120,6 +161,12 @@ pub trait ModelBase {
     ) -> color_eyre::Result<PathBuf>;
 
     fn run(&self, model_path: String, prompt: String) -> color_eyre::Result<String>;
+
+    fn run_batch(
+        &self,
+        model_path: String,
+        prompts: Vec<String>,
+    ) -> color_eyre::Result<Vec<String>>;
 
     fn prepare_prompt(&self, prompt: String) -> String;
 }

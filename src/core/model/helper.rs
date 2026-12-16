@@ -12,7 +12,7 @@ use sysinfo::System;
 
 use crate::core::model::models::{
     base::{ModelBase, ModelMemoryRequirements, Models, Quantization},
-    qwen::QwenModel,
+    qwen::{Qwen0_5B, Qwen1_5B, Qwen3B},
 };
 
 #[derive(Debug, Clone)]
@@ -210,10 +210,20 @@ pub(super) struct ModelMetadata {
 
 pub(super) fn get_model_metadata(model: Models) -> ModelMetadata {
     match model {
-        Models::Qwen => ModelMetadata {
-            repo_id: QwenModel::repo_id(),
-            required_files: QwenModel::required_download_files(),
-            memory_requirements: QwenModel::memory_requirements(),
+        Models::Qwen0_5B => ModelMetadata {
+            repo_id: Qwen0_5B::repo_id(),
+            required_files: Qwen0_5B::required_download_files(),
+            memory_requirements: Qwen0_5B::memory_requirements(),
+        },
+        Models::Qwen1_5B => ModelMetadata {
+            repo_id: Qwen1_5B::repo_id(),
+            required_files: Qwen1_5B::required_download_files(),
+            memory_requirements: Qwen1_5B::memory_requirements(),
+        },
+        Models::Qwen3B => ModelMetadata {
+            repo_id: Qwen3B::repo_id(),
+            required_files: Qwen3B::required_download_files(),
+            memory_requirements: Qwen3B::memory_requirements(),
         },
     }
 }
