@@ -71,7 +71,6 @@ pub fn render() -> color_eyre::Result<()> {
         return Ok(());
     }
 
-    let commit_msg: String;
     match commit_method {
         CommitMethods::Custom => {
             let commit_type = Select::new("What's type of your commit?", commit_types_options)
@@ -80,23 +79,95 @@ pub fn render() -> color_eyre::Result<()> {
             let msg = Text::new("Commit message:")
                 .prompt()?;
 
-            commit_msg = format!("{}: {}", commit_type, msg);
-        },
-        CommitMethods::Generated => {
-            let generated = model::controller::run(Some(choosed_files.clone()))?;
+            let commit_msg = format!("{}: {}", commit_type, msg);
 
-            commit_msg = Text::new("Commit message(generated):")
-                .with_initial_value(&generated)
-                .prompt()?;
+            if !branch_name.is_empty() {
+                git::controller::create_checkout(branch_name)?;
+            }
+            git::controller::add(&choosed_files)?;
+            let result = git::controller::commit(commit_msg, add_all.into())?;
+            println!("{}", result.green());
+        }
+        CommitMethods::Generated => {
+            let groups = git::controller::group_files_for_commits(choosed_files);
+
+            let split_commits = if groups.len() > 1 {
+                println!(
+                    "\n{}",
+                    format!("Detected {} change groups:", groups.len())
+                        .blue()
+                        .bold()
+                );
+                for (i, group) in groups.iter().enumerate() {
+                    println!(
+                        "  {}. {} ({} file(s))",
+                        i + 1,
+                        group.label.cyan(),
+                        group.files.len()
+                    );
+                }
+                crate::ui::confirm("Split into multiple commits (one per group)?")?
+            } else {
+                false
+            };
+
+            if split_commits {
+                let messages = model::controller::run_batch(&groups)?;
+
+                if !branch_name.is_empty() {
+                    git::controller::create_checkout(branch_name)?;
+                }
+
+                for (group, generated) in groups.into_iter().zip(messages) {
+                    println!(
+                        "\n{} ({} file(s)):",
+                        format!("[{}]", group.label).blue().bold(),
+                        group.files.len()
+                    );
+                    for file in &group.files {
+                        println!("  - {}", file);
+                    }
+                    println!("  {} {}", "Suggested:".cyan(), generated);
+
+                    if !crate::ui::confirm(&format!("Commit group '{}'?", group.label))? {
+                        println!("{}", format!("Skipped group '{}'.", group.label).yellow());
+                        continue;
+                    }
+
+                    let commit_msg = Text::new("Commit message (generated):")
+                        .with_initial_value(&generated)
+                        .prompt()?;
+
+                    git::controller::add(&group.files)?;
+                    let result = git::controller::commit(commit_msg, Some(false))?;
+                    println!("{}", result.green());
+                }
+            } else {
+                let (generated, all_files) = if groups.len() == 1 {
+                    let msg = model::controller::run_batch(&groups)?
+                        .pop()
+                        .unwrap_or_default();
+                    let files: Vec<String> = groups.into_iter().flat_map(|g| g.files).collect();
+                    (msg, files)
+                } else {
+                    let files: Vec<String> = groups.into_iter().flat_map(|g| g.files).collect();
+                    let msg = model::controller::run(Some(&files))?;
+                    (msg, files)
+                };
+
+                let commit_msg = Text::new("Commit message(generated):")
+                    .with_initial_value(&generated)
+                    .prompt()?;
+
+                if !branch_name.is_empty() {
+                    git::controller::create_checkout(branch_name)?;
+                }
+                git::controller::add(&all_files)?;
+                let result = git::controller::commit(commit_msg, add_all.into())?;
+                println!("{}", result.green());
+            }
         }
     }
-
-    if !branch_name.is_empty() {
-        git::controller::create_checkout(branch_name)?;
-    }
-    git::controller::add(choosed_files)?;
-    let result = git::controller::commit(commit_msg, add_all.into())?;
-    println!("{}", result.green());
 
     Ok(())
 }

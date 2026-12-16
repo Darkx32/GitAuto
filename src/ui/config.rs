@@ -1,3 +1,4 @@
+use core::fmt;
 use std::path::Path;
 
 use inquire::{Select, Text};
@@ -11,7 +12,7 @@ use crate::{
                 ModelStatus, delete_model, get_model_status, model_is_installed,
                 quantize_downloaded_model,
             },
-            models::base::{Models, Quantization},
+            models::base::{ModelFamily, Models, Quantization},
         },
     },
     ui::model::{
@@ -19,6 +20,40 @@ use crate::{
         prompt_cleanup_original_weights,
     },
 };
+
+enum ModelChoice {
+    Model(Models),
+    Back,
+}
+
+impl fmt::Display for ModelChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModelChoice::Model(model) => write!(f, "{}", model.display_label()),
+            ModelChoice::Back => write!(f, "← Back"),
+        }
+    }
+}
+
+fn select_model() -> color_eyre::Result<Models> {
+    loop {
+        let family = Select::new("Select model family:", ModelFamily::all().to_vec()).prompt()?;
+
+        let mut choices: Vec<ModelChoice> = family
+            .models()
+            .iter()
+            .copied()
+            .map(ModelChoice::Model)
+            .collect();
+        choices.push(ModelChoice::Back);
+
+        let selected = Select::new(&format!("Select {} model:", family), choices).prompt()?;
+        match selected {
+            ModelChoice::Model(model) => return Ok(model),
+            ModelChoice::Back => continue,
+        }
+    }
+}
 
 pub fn render() -> color_eyre::Result<()> {
     let option = Select::new(
@@ -29,12 +64,7 @@ pub fn render() -> color_eyre::Result<()> {
 
     match option {
         "Model" => {
-            let model_options = vec![
-                Models::Qwen
-            ];
-
-            let option = Select::new("What model do you want use?", model_options)
-                .prompt()?;
+            let option = select_model()?;
 
             let (older_is_installed, older_path) = model_is_installed()?;
             if older_is_installed {

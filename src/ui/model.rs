@@ -2,8 +2,8 @@ use std::path::Path;
 
 use crate::core::model::{
     controller::{
-        self, ModelStatus, clear_model_folder, get_model_status, quantize_downloaded_model,
-        remove_original_weights, remove_quantized_weights,
+        self, ModelStatus, clear_model_folder, get_model_status, has_original_weights,
+        quantize_downloaded_model, remove_original_weights, remove_quantized_weights,
     },
     models::base::Quantization,
 };
@@ -14,12 +14,12 @@ pub fn prompt_cleanup_original_weights(bpk_path: &Path) -> color_eyre::Result<()
         return Ok(());
     };
 
-    if !model_dir.join("model.safetensors").exists() {
+    if !has_original_weights(model_dir) {
         return Ok(());
     }
 
     let delete_original = crate::ui::confirm(
-        "Delete original unquantized weights (model.safetensors) to free disk space?",
+        "Delete original unquantized weights (*.safetensors) to free disk space?",
     )?;
 
     if delete_original && remove_original_weights(model_dir)? {
