@@ -59,7 +59,8 @@ fn init_backend_state() -> &'static BackendState {
                     };
                 }
 
-                let (vram_free_mb, vram_total_mb) = detect_vram_mb(info.device_type);
+                let (vram_free_mb, vram_total_mb) =
+                    detect_vram_mb(info.device_type, info.vendor, info.device);
 
                 match vram_total_mb {
                     Some(total) => println!(
@@ -250,7 +251,11 @@ pub(super) fn warn_if_low_inference_memory(
     Ok(())
 }
 
-fn detect_vram_mb(device_type: DeviceType) -> (Option<u64>, Option<u64>) {
+fn detect_vram_mb(
+    device_type: DeviceType,
+    vendor_id: u32,
+    device_id: u32,
+) -> (Option<u64>, Option<u64>) {
     if device_type != DeviceType::DiscreteGpu {
         return (None, None);
     }
@@ -266,5 +271,52 @@ fn detect_vram_mb(device_type: DeviceType) -> (Option<u64>, Option<u64>) {
         }
     }
 
+    detect_linux_amd_vram_mb(vendor_id, device_id)
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_amd_vram_mb(vendor_id: u32, device_id: u32) -> (Option<u64>, Option<u64>) {
+    let Ok(entries) = fs::read_dir("/sys/class/drm") else {
+        return (None, None);
+    };
+
+    for entry in entries.flatten() {
+        let dev_dir = entry.path().join("device");
+        let total_path = dev_dir.join("mem_info_vram_total");
+        if !total_path.is_file() {
+            continue;
+        }
+
+        if let (Ok(v_str), Ok(d_str)) = (
+            fs::read_to_string(dev_dir.join("vendor")),
+            fs::read_to_string(dev_dir.join("device")),
+        ) {
+            let v = u32::from_str_radix(v_str.trim().trim_start_matches("0x"), 16).ok();
+            let d = u32::from_str_radix(d_str.trim().trim_start_matches("0x"), 16).ok();
+            if v != Some(vendor_id) || d != Some(device_id) {
+                continue;
+            }
+        }
+
+        let total_bytes = fs::read_to_string(&total_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let used_bytes = fs::read_to_string(dev_dir.join("mem_info_vram_used"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+
+        if let Some(total) = total_bytes {
+            let total_mb = total / (1024 * 1024);
+            let free_mb = total.saturating_sub(used_bytes) / (1024 * 1024);
+            return (Some(free_mb), Some(total_mb));
+        }
+    }
+
+    (None, None)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_linux_amd_vram_mb(_vendor_id: u32, _device_id: u32) -> (Option<u64>, Option<u64>) {
     (None, None)
 }
