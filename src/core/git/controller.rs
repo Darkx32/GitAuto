@@ -1,10 +1,72 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use color_eyre::eyre::{Context, Ok};
 use git2::{DiffFormat, DiffOptions, Index, Repository, build::CheckoutBuilder};
 use owo_colors::OwoColorize;
 
 use crate::core::git::helper::{self, FileChange, get_git_data};
+
+pub struct CommitGroup {
+    pub label: String,
+    pub files: Vec<String>,
+}
+
+fn classify_file_group(file: &str) -> String {
+    let path = Path::new(file);
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+    if matches!(
+        file_name,
+        "Cargo.toml"
+            | "Cargo.lock"
+            | "package.json"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+    ) {
+        return "deps".to_string();
+    }
+
+    if ext.eq_ignore_ascii_case("md") || file.starts_with("docs/") {
+        return "docs".to_string();
+    }
+
+    if file.starts_with("prompts/") {
+        return "prompts".to_string();
+    }
+
+    let components: Vec<&str> = path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+
+    if components.len() >= 4 && components[0] == "src" && components[1] == "core" {
+        return format!("{}/{}/{}", components[0], components[1], components[2]);
+    }
+    if components.len() >= 3 && components[0] == "src" {
+        return format!("{}/{}", components[0], components[1]);
+    }
+    if components.len() >= 2 {
+        return components[0].to_string();
+    }
+
+    "root".to_string()
+}
+
+pub fn group_files_for_commits(files: Vec<String>) -> Vec<CommitGroup> {
+    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for file in files {
+        let label = classify_file_group(&file);
+        grouped.entry(label).or_default().push(file);
+    }
+
+    grouped
+        .into_iter()
+        .map(|(label, files)| CommitGroup { label, files })
+        .collect()
+}
 
 pub fn commit(msg: String, is_add_all: Option<bool>) -> color_eyre::Result<String> {
     let git_data = get_git_data()?;
@@ -87,12 +149,19 @@ pub fn add_all(repo: &Repository, index: &mut Index) -> color_eyre::Result<()> {
     Ok(())
 }
 
-pub fn add(files: Vec<String>) -> color_eyre::Result<()> {
+pub fn add(files: &[String]) -> color_eyre::Result<()> {
     let git_data = get_git_data()?;
     let mut index = git_data.repo.index()?;
+    let workdir = git_data.repo.workdir();
 
     for file in files {
-        index.add_path(Path::new(file.as_str()))?;
+        let rel_path = Path::new(file.as_str());
+        let exists_on_disk = workdir.map(|w| w.join(rel_path).exists()).unwrap_or(true);
+        if exists_on_disk {
+            index.add_path(rel_path)?;
+        } else {
+            index.remove_path(rel_path)?;
+        }
     }
     index.write()?;
 
@@ -167,10 +236,10 @@ pub fn get_all_files_untracked() -> color_eyre::Result<Vec<String>> {
 }
 
 pub fn get_all_lines_changed(
-    filter: Option<Vec<String>>,
+    filter: Option<&[String]>,
 ) -> color_eyre::Result<Vec<FileChange>> {
     let git_data = get_git_data()?;
-    let filter = filter.unwrap_or_default();
+    let filter = filter.unwrap_or(&[]);
 
     let mut opts = DiffOptions::new();
     opts.context_lines(2)
@@ -255,7 +324,7 @@ pub fn get_all_lines_changed(
     Ok(files)
 }
 
-pub fn prepare_diff(files: &[FileChange]) -> String {
+pub fn prepare_diff(files: &[FileChange], scope_hint: Option<&str>) -> String {
     const MAX_DIFF_CHARS: usize = 4500;
     const LOCK_FILES: &[&str] = &[
         "Cargo.lock",
@@ -268,6 +337,10 @@ pub fn prepare_diff(files: &[FileChange]) -> String {
     ];
 
     let mut output = String::new();
+
+    if let Some(scope) = scope_hint {
+        output.push_str(&format!("SCOPE: {}\n\n", scope));
+    }
 
     for file in files {
         let is_lockfile = Path::new(&file.path)
