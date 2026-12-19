@@ -32,6 +32,7 @@ cargo build --release
 # 📝 TO-DO
 
 - [X] Fully configurable and auto install model to use
+- [X] Various tools to control git flow
 - [X] Generate commits using AI
-- [X] Using Vulkan for GPUs support
-- [ ] Add new models
+- [X] Using Vulkan|Metal|DirectX for GPU acceleration
+- [ ] Added some models to quick use
