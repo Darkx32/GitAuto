@@ -7,7 +7,7 @@
 
 # 🎥 Video preview
 
-![Preview video](docs/demo.gif)
+![Preview Video](docs/demo_generated.gif)
 
 ## 🚀 How to build
 
