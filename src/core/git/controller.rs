@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use color_eyre::eyre::{Context, Ok};
-use git2::{DiffFormat, DiffOptions, Index, Repository, build::CheckoutBuilder};
+use git2::{BranchType, DiffFormat, DiffOptions, Index, Oid, Repository, build::CheckoutBuilder};
 use owo_colors::OwoColorize;
 
 use crate::core::git::helper::{self, FileChange, get_git_data};
@@ -184,6 +184,53 @@ pub fn create_checkout(name: String) -> color_eyre::Result<()> {
 
     let msg = format!("Checkout para a branch '{}' realizado!", name);
     println!("{}", msg.green());
+    Ok(())
+}
+
+pub fn switch_branch(name: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let ref_name = format!("refs/heads/{}", name);
+    git_data
+        .repo
+        .set_head(&ref_name)
+        .with_context(|| format!("Failed to set HEAD to branch '{}'", name))?;
+
+    let mut checkout_builder = CheckoutBuilder::new();
+    checkout_builder.safe();
+    git_data
+        .repo
+        .checkout_head(Some(&mut checkout_builder))
+        .with_context(|| format!("Failed to checkout branch '{}'", name))?;
+
+    Ok(())
+}
+
+pub fn create_branch_from_commit(name: &str, oid_str: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let oid = Oid::from_str(oid_str).context("Invalid commit OID")?;
+    let commit = git_data.repo.find_commit(oid)?;
+    git_data.repo.branch(name, &commit, false)?;
+
+    let ref_name = format!("refs/heads/{}", name);
+    git_data.repo.set_head(&ref_name)?;
+    let mut checkout_builder = CheckoutBuilder::new();
+    checkout_builder.safe();
+    git_data.repo.checkout_head(Some(&mut checkout_builder))?;
+
+    Ok(())
+}
+
+pub fn rename_branch(old_name: &str, new_name: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let mut branch = git_data.repo.find_branch(old_name, BranchType::Local)?;
+    branch.rename(new_name, false)?;
+    Ok(())
+}
+
+pub fn delete_branch(name: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let mut branch = git_data.repo.find_branch(name, BranchType::Local)?;
+    branch.delete()?;
     Ok(())
 }
 
