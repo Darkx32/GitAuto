@@ -44,13 +44,24 @@ pub fn render() -> color_eyre::Result<()> {
     let commit_method = Select::new("What's method to commit message?", commit_methods_options)
         .prompt()?;
 
-    let create_checkout = crate::ui::confirm("Do you want create a new branch?")?;
+    let branch_name = if git::see::is_on_default_branch()? {
+        let actual_branch = git::see::get_actual_branch()?;
+        println!(
+            "{}",
+            format!("You are on the default branch ('{}').", actual_branch).yellow()
+        );
+        let create_checkout = crate::ui::confirm("Do you want create a new branch?")?;
 
-    let branch_name = if create_checkout {
-        Text::new("What's a branch name?")
-            .with_help_message(git::see::get_actual_branch()?.as_str())
-            .prompt()?
-    } else { String::new() };
+        if create_checkout {
+            Text::new("What's a branch name?")
+                .with_help_message(actual_branch.as_str())
+                .prompt()?
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
 
     let add_all = crate::ui::confirm("Add all files to commit?")?;
 

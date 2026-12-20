@@ -1,4 +1,5 @@
 use core::fmt;
+use std::borrow::Cow;
 
 use inquire::{Select, Text};
 use owo_colors::OwoColorize;
@@ -21,6 +22,11 @@ impl fmt::Display for BranchChoice {
         match self {
             BranchChoice::Branch(b) => {
                 let marker = if b.is_head { "*" } else { " " };
+                let display_name: Cow<'_, str> = if b.is_default {
+                    Cow::Owned(format!("{} [default]", b.name))
+                } else {
+                    Cow::Borrowed(b.name.as_str())
+                };
                 let age = if b.last_commit_time > 0 {
                     format_relative_time(b.last_commit_time)
                 } else {
@@ -28,8 +34,8 @@ impl fmt::Display for BranchChoice {
                 };
                 write!(
                     f,
-                    "{} {:<20} {} {} ({})",
-                    marker, b.name, b.last_commit_short, b.last_commit_summary, age
+                    "{} {:<24} {} {} ({})",
+                    marker, display_name, b.last_commit_short, b.last_commit_summary, age
                 )
             }
             BranchChoice::CreateNew => write!(f, "+ Create new branch"),
@@ -65,7 +71,7 @@ pub fn render() -> color_eyre::Result<()> {
                 actions.push("Switch (checkout)");
             }
             actions.push("Rename");
-            if !branch.is_head {
+            if !branch.is_head && !branch.is_default {
                 actions.push("Delete");
             }
             actions.push("Cancel");
