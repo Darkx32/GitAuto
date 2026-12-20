@@ -45,9 +45,52 @@ pub struct CommitSummary {
 pub struct BranchInfo {
     pub name: String,
     pub is_head: bool,
+    pub is_default: bool,
     pub last_commit_short: String,
     pub last_commit_summary: String,
     pub last_commit_time: i64,
+}
+
+fn resolve_default_branch(repo: &git2::Repository) -> Option<String> {
+    if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD") {
+        if let Ok(Some(target)) = reference.symbolic_target() {
+            if let Some(name) = target.strip_prefix("refs/remotes/origin/") {
+                return Some(name.to_string());
+            }
+        }
+    }
+
+    if let Ok(config) = repo.config() {
+        if let Ok(configured) = config.get_string("init.defaultBranch") {
+            if repo.find_branch(&configured, BranchType::Local).is_ok() {
+                return Some(configured);
+            }
+        }
+    }
+
+    for candidate in ["main", "master"] {
+        if repo.find_branch(candidate, BranchType::Local).is_ok() {
+            return Some(candidate.to_string());
+        }
+    }
+
+    None
+}
+
+pub fn is_on_default_branch() -> color_eyre::Result<bool> {
+    let git_data = get_git_data()?;
+    let repo = &git_data.repo;
+
+    let Some(default_branch) = resolve_default_branch(repo) else {
+        return Ok(false);
+    };
+
+    let current = match repo.head() {
+        Ok(head) if head.is_branch() => head.shorthand().ok().map(str::to_string),
+        _ => None,
+    };
+
+    Ok(current.as_deref() == Some(default_branch.as_str()))
 }
 
 pub fn get_actual_branch() -> color_eyre::Result<String> {
@@ -364,6 +407,7 @@ pub fn get_commit_diff(oid_str: &str) -> color_eyre::Result<Vec<FileChange>> {
 pub fn list_local_branches() -> color_eyre::Result<Vec<BranchInfo>> {
     let git_data = get_git_data()?;
     let repo = &git_data.repo;
+    let default_branch = resolve_default_branch(repo);
 
     let mut branches = Vec::new();
     for branch_res in repo.branches(Some(BranchType::Local))? {
@@ -372,6 +416,7 @@ pub fn list_local_branches() -> color_eyre::Result<Vec<BranchInfo>> {
             continue;
         };
         let is_head = branch.is_head();
+        let is_default = default_branch.as_deref() == Some(name);
 
         let (last_commit_short, last_commit_summary, last_commit_time) = match branch
             .get()
@@ -393,6 +438,7 @@ pub fn list_local_branches() -> color_eyre::Result<Vec<BranchInfo>> {
         branches.push(BranchInfo {
             name: name.to_string(),
             is_head,
+            is_default,
             last_commit_short,
             last_commit_summary,
             last_commit_time,
