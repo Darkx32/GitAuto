@@ -6,6 +6,7 @@ pub mod config;
 pub mod log;
 pub mod model;
 pub mod status;
+pub mod update;
 
 pub fn confirm(message: &str) -> color_eyre::Result<bool> {
     Ok(inquire::Confirm::new(message).with_default(true).prompt()?)
