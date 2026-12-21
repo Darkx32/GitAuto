@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 
-use crate::ui::{branch, commit, config, log, model, status};
+use crate::ui::{branch, commit, config, log, model, status, update};
 
 #[derive(Parser)]
 #[command(name = "GitAuto")]
@@ -38,6 +38,7 @@ enum Commands {
         limit: usize,
     },
     Branch,
+    Update,
 }
 
 pub fn cli_handle() -> color_eyre::Result<()> {
@@ -72,5 +73,6 @@ pub fn cli_handle() -> color_eyre::Result<()> {
         Commands::Status => status::render(),
         Commands::Log { limit } => log::render(limit),
         Commands::Branch => branch::render(),
+        Commands::Update => update::render(),
     }
 }
