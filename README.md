@@ -1,5 +1,7 @@
 # GitAuto
 
+[Português (Brasil)](README.pt-BR.md)
+
 **GitAuto** is a fast and secure CLI tool built in Rust that automatically generates Conventional Commit messages using local AI models.
 
 ![Project Status: Beta](https://img.shields.io/badge/Status-Beta-yellow)
@@ -17,14 +19,22 @@ To compile the project, you will need the [Rust toolchain and Cargo package mana
 
 ## 📥 Installing
 
-You can download and install on release section [here](https://github.com/Darkx32/GitAuto/tags)
+You can download and install from the releases page [here](https://github.com/Darkx32/GitAuto/releases).
+
+## 🔄 Updating
+
+If you installed GitAuto using the official release installer, you can update to the latest version directly from your terminal:
+
+```bash
+GitAuto update
+```
 
 ### Building from Source
 
 Clone the repository and build the project in release mode:
 
 ```bash
-git clone [https://github.com/Darkx32/GitAuto.git](https://github.com/Darkx32/GitAuto.git)
+git clone https://github.com/Darkx32/GitAuto.git
 cd GitAuto
 cargo build --release
 ```
