@@ -367,12 +367,14 @@ pub fn get_commit_diff(oid_str: &str) -> color_eyre::Result<Vec<FileChange>> {
             .unwrap_or_else(|| "unknown".into());
 
         let status = format!("{:?}", delta.status());
+        let is_binary = delta.old_file().is_binary() || delta.new_file().is_binary();
         let index = match files.iter().position(|f| f.path == path) {
             Some(i) => i,
             None => {
                 files.push(FileChange {
                     path,
                     status,
+                    is_binary,
                     additions: 0,
                     deletions: 0,
                     changes: Vec::new(),

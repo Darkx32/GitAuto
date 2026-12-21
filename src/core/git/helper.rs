@@ -12,6 +12,7 @@ pub(super) struct GitData {
 pub struct FileChange {
     pub path: String,
     pub status: String,
+    pub is_binary: bool,
     pub additions: usize,
     pub deletions: usize,
     pub changes: Vec<String>,
