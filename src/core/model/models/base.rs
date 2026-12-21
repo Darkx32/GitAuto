@@ -140,6 +140,18 @@ impl FromStr for Models {
     }
 }
 
+pub enum InferenceProgress<'a> {
+    LoadingModel,
+    Generating {
+        current: usize,
+        total: usize,
+        label: Option<&'a str>,
+        prompt_tokens: usize,
+        generated_tokens: usize,
+    },
+    CleaningUp,
+}
+
 pub trait ModelBase {
     fn repo_id() -> &'static str
     where
@@ -160,12 +172,19 @@ pub trait ModelBase {
         device: &Device,
     ) -> color_eyre::Result<PathBuf>;
 
-    fn run(&self, model_path: String, prompt: String) -> color_eyre::Result<String>;
+    fn run(
+        &self,
+        model_path: String,
+        prompt: String,
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+    ) -> color_eyre::Result<String>;
 
     fn run_batch(
         &self,
         model_path: String,
         prompts: Vec<String>,
+        labels: &[Option<&str>],
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
     ) -> color_eyre::Result<Vec<String>>;
 
     fn prepare_prompt(&self, prompt: String) -> String;
