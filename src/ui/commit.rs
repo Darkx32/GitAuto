@@ -1,9 +1,84 @@
 use core::fmt;
+use std::time::{Duration, Instant};
 
+use indicatif::{ProgressBar, ProgressStyle};
 use inquire::{MultiSelect, Select, Text};
 use owo_colors::OwoColorize;
 
-use crate::core::{git, model};
+use crate::core::{
+    git,
+    model::{self, models::base::InferenceProgress},
+};
+
+fn run_with_spinner<T>(
+    f: impl FnOnce(&mut dyn FnMut(InferenceProgress<'_>)) -> color_eyre::Result<T>,
+) -> color_eyre::Result<T> {
+    let started = Instant::now();
+    let pb = ProgressBar::new_spinner();
+    if let Ok(style) = ProgressStyle::with_template("{spinner:.cyan} {msg} [{elapsed_precise}]") {
+        pb.set_style(style);
+    }
+    pb.set_message("Preparing inference...");
+    pb.enable_steady_tick(Duration::from_millis(80));
+
+    let mut callback = |event: InferenceProgress<'_>| match event {
+        InferenceProgress::LoadingModel => {
+            pb.set_message("Loading model...");
+        }
+        InferenceProgress::Generating {
+            current,
+            total,
+            label,
+            prompt_tokens,
+            generated_tokens,
+        } => {
+            let phase = if generated_tokens == 0 {
+                "Reading diff"
+            } else {
+                "Generating"
+            };
+            let counters = if generated_tokens == 0 {
+                format!("in: {} tokens", prompt_tokens)
+            } else {
+                format!("in: {}, out: {} tokens", prompt_tokens, generated_tokens)
+            };
+            let msg = if total > 1 {
+                format!(
+                    "{} {}/{} [{}] ({})...",
+                    phase,
+                    current,
+                    total,
+                    label.unwrap_or("changes"),
+                    counters
+                )
+            } else if let Some(lbl) = label {
+                format!("{} [{}] ({})...", phase, lbl, counters)
+            } else {
+                format!("{} ({})...", phase, counters)
+            };
+            pb.set_message(msg);
+        }
+        InferenceProgress::CleaningUp => {
+            pb.set_message("Cleaning up VRAM...");
+        }
+    };
+
+    let result = f(&mut callback);
+    pb.finish_and_clear();
+
+    if result.is_ok() {
+        println!(
+            "{}",
+            format!(
+                "Commit generation finished in {:.1}s.",
+                started.elapsed().as_secs_f32()
+            )
+            .green()
+        );
+    }
+
+    result
+}
 
 enum CommitMethods {
     Custom,
@@ -44,13 +119,24 @@ pub fn render() -> color_eyre::Result<()> {
     let commit_method = Select::new("What's method to commit message?", commit_methods_options)
         .prompt()?;
 
-    let create_checkout = crate::ui::confirm("Do you want create a new branch?")?;
+    let branch_name = if git::see::is_on_default_branch()? {
+        let actual_branch = git::see::get_actual_branch()?;
+        println!(
+            "{}",
+            format!("You are on the default branch ('{}').", actual_branch).yellow()
+        );
+        let create_checkout = crate::ui::confirm("Do you want create a new branch?")?;
 
-    let branch_name = if create_checkout {
-        Text::new("What's a branch name?")
-            .with_help_message(git::see::get_actual_branch()?.as_str())
-            .prompt()?
-    } else { String::new() };
+        if create_checkout {
+            Text::new("What's a branch name?")
+                .with_help_message(actual_branch.as_str())
+                .prompt()?
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
 
     let add_all = crate::ui::confirm("Add all files to commit?")?;
 
@@ -112,7 +198,8 @@ pub fn render() -> color_eyre::Result<()> {
             };
 
             if split_commits {
-                let messages = model::controller::run_batch(&groups)?;
+                let messages =
+                    run_with_spinner(|cb| model::controller::run_batch(&groups, cb))?;
 
                 if !branch_name.is_empty() {
                     git::controller::create_checkout(branch_name)?;
@@ -144,14 +231,14 @@ pub fn render() -> color_eyre::Result<()> {
                 }
             } else {
                 let (generated, all_files) = if groups.len() == 1 {
-                    let msg = model::controller::run_batch(&groups)?
+                    let msg = run_with_spinner(|cb| model::controller::run_batch(&groups, cb))?
                         .pop()
                         .unwrap_or_default();
                     let files: Vec<String> = groups.into_iter().flat_map(|g| g.files).collect();
                     (msg, files)
                 } else {
                     let files: Vec<String> = groups.into_iter().flat_map(|g| g.files).collect();
-                    let msg = model::controller::run(Some(&files))?;
+                    let msg = run_with_spinner(|cb| model::controller::run(Some(&files), cb))?;
                     (msg, files)
                 };
 

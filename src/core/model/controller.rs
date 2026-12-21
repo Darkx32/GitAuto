@@ -15,7 +15,7 @@ use crate::core::{
             get_model_metadata, warn_if_low_inference_memory,
         },
         models::{
-            base::{ModelBase, Models},
+            base::{InferenceProgress, ModelBase, Models},
             qwen::{Qwen0_5B, Qwen1_5B, Qwen3B},
         },
     },
@@ -180,7 +180,10 @@ pub fn download_model() -> color_eyre::Result<PathBuf> {
     quantize_downloaded_model(&model_dir)
 }
 
-pub fn run(filter: Option<&[String]>) -> color_eyre::Result<String> {
+pub fn run(
+    filter: Option<&[String]>,
+    on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+) -> color_eyre::Result<String> {
     let (is_installed, model_path) = model_is_installed()?;
     if !is_installed {
         return Err(eyre!("{}", "Model not found.".red()));
@@ -203,12 +206,15 @@ pub fn run(filter: Option<&[String]>) -> color_eyre::Result<String> {
     warn_if_low_inference_memory(meta.memory_requirements, config.quantization)?;
 
     let model = instantiate_model(parsed_model);
-    let output = model.run(model_path, prompt)?;
+    let output = model.run(model_path, prompt, on_progress)?;
 
     Ok(output)
 }
 
-pub fn run_batch(groups: &[git::controller::CommitGroup]) -> color_eyre::Result<Vec<String>> {
+pub fn run_batch(
+    groups: &[git::controller::CommitGroup],
+    on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+) -> color_eyre::Result<Vec<String>> {
     let (is_installed, model_path) = model_is_installed()?;
     if !is_installed {
         return Err(eyre!("{}", "Model not found.".red()));
@@ -224,19 +230,21 @@ pub fn run_batch(groups: &[git::controller::CommitGroup]) -> color_eyre::Result<
 
     let mut active_indices = Vec::new();
     let mut prompts = Vec::new();
+    let mut labels = Vec::new();
     let mut outputs = vec![String::from("chore: no changes"); groups.len()];
 
     for (idx, group) in groups.iter().enumerate() {
         let diff = git::controller::get_all_lines_changed(Some(&group.files))?;
         if !diff.is_empty() {
             active_indices.push(idx);
+            labels.push(Some(group.label.as_str()));
             prompts.push(git::controller::prepare_diff(&diff, Some(&group.label)));
         }
     }
 
     if !prompts.is_empty() {
         let model = instantiate_model(parsed_model);
-        let generated = model.run_batch(model_path, prompts)?;
+        let generated = model.run_batch(model_path, prompts, &labels, on_progress)?;
         for (idx, msg) in active_indices.into_iter().zip(generated) {
             outputs[idx] = msg;
         }

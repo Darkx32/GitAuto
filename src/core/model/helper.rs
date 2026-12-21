@@ -256,7 +256,7 @@ fn detect_vram_mb(
     vendor_id: u32,
     device_id: u32,
 ) -> (Option<u64>, Option<u64>) {
-    if device_type != DeviceType::DiscreteGpu {
+    if !matches!(device_type, DeviceType::DiscreteGpu | DeviceType::Other) {
         return (None, None);
     }
 
@@ -287,14 +287,16 @@ fn detect_linux_amd_vram_mb(vendor_id: u32, device_id: u32) -> (Option<u64>, Opt
             continue;
         }
 
-        if let (Ok(v_str), Ok(d_str)) = (
-            fs::read_to_string(dev_dir.join("vendor")),
-            fs::read_to_string(dev_dir.join("device")),
-        ) {
-            let v = u32::from_str_radix(v_str.trim().trim_start_matches("0x"), 16).ok();
-            let d = u32::from_str_radix(d_str.trim().trim_start_matches("0x"), 16).ok();
-            if v != Some(vendor_id) || d != Some(device_id) {
-                continue;
+        if vendor_id != 0 && device_id != 0 {
+            if let (Ok(v_str), Ok(d_str)) = (
+                fs::read_to_string(dev_dir.join("vendor")),
+                fs::read_to_string(dev_dir.join("device")),
+            ) {
+                let v = u32::from_str_radix(v_str.trim().trim_start_matches("0x"), 16).ok();
+                let d = u32::from_str_radix(d_str.trim().trim_start_matches("0x"), 16).ok();
+                if v != Some(vendor_id) || d != Some(device_id) {
+                    continue;
+                }
             }
         }
 

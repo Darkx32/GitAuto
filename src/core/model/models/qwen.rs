@@ -11,7 +11,7 @@ use crate::core::model::{
     helper::get_device,
     models::{
         arch_helper::KvCache,
-        base::{ModelBase, ModelMemoryRequirements, Quantization},
+        base::{InferenceProgress, ModelBase, ModelMemoryRequirements, Quantization},
         qwen2_arch::Qwen2Config,
     },
 };
@@ -67,6 +67,8 @@ fn prepare_qwen_prompt(prompt: String) -> String {
 fn run_qwen_batch(
     model_path: String,
     system_prompts: Vec<String>,
+    labels: &[Option<&str>],
+    on_progress: &mut dyn FnMut(InferenceProgress<'_>),
 ) -> color_eyre::Result<Vec<String>> {
     if system_prompts.is_empty() {
         return Ok(Vec::new());
@@ -81,6 +83,8 @@ fn run_qwen_batch(
     let config_path = model_dir.join("config.json");
     let tokenizer_path = model_dir.join("tokenizer.json");
 
+    on_progress(InferenceProgress::LoadingModel);
+
     let cfg = Qwen2Config::from_file(&config_path)?;
     let model = cfg.init(&device).load_burnpack(&model_bpk_path)?;
 
@@ -92,10 +96,13 @@ fn run_qwen_batch(
         .filter_map(|tok| tokenizer.token_to_id(tok))
         .collect();
 
-    let mut results = Vec::with_capacity(system_prompts.len());
+    let total = system_prompts.len();
+    let mut results = Vec::with_capacity(total);
 
     let run_result: color_eyre::Result<()> = (|| {
-        for system_prompt in system_prompts {
+        for (idx, system_prompt) in system_prompts.into_iter().enumerate() {
+            let label = labels.get(idx).copied().flatten();
+
             let encoded = tokenizer
                 .encode(system_prompt, false)
                 .map_err(|e| eyre!("Error encoding prompt: {}", e))?;
@@ -115,6 +122,15 @@ fn run_qwen_batch(
             let mut cache = KvCache::new(cfg.num_hidden_layers);
             let prompt_i64: Vec<i64> = prompt_tokens.iter().map(|&t| t as i64).collect();
             let prompt_len = prompt_i64.len();
+
+            on_progress(InferenceProgress::Generating {
+                current: idx + 1,
+                total,
+                label,
+                prompt_tokens: prompt_len,
+                generated_tokens: 0,
+            });
+
             let input =
                 Tensor::<2, Int>::from_data(TensorData::new(prompt_i64, [1, prompt_len]), &device);
 
@@ -141,6 +157,13 @@ fn run_qwen_batch(
                 }
 
                 generated_tokens.push(next_token);
+                on_progress(InferenceProgress::Generating {
+                    current: idx + 1,
+                    total,
+                    label,
+                    prompt_tokens: prompt_len,
+                    generated_tokens: generated_tokens.len(),
+                });
 
                 let step_input = Tensor::<2, Int>::from_data(
                     TensorData::new(vec![next_token as i64], [1, 1]),
@@ -172,6 +195,7 @@ fn run_qwen_batch(
         Ok(())
     })();
 
+    on_progress(InferenceProgress::CleaningUp);
     drop(model);
     device.memory_cleanup();
 
@@ -179,8 +203,12 @@ fn run_qwen_batch(
     Ok(results)
 }
 
-fn run_qwen(model_path: String, system_prompt: String) -> color_eyre::Result<String> {
-    let mut results = run_qwen_batch(model_path, vec![system_prompt])?;
+fn run_qwen(
+    model_path: String,
+    system_prompt: String,
+    on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+) -> color_eyre::Result<String> {
+    let mut results = run_qwen_batch(model_path, vec![system_prompt], &[None], on_progress)?;
     Ok(results.pop().unwrap_or_default())
 }
 
@@ -211,20 +239,27 @@ impl ModelBase for Qwen0_5B {
         convert_and_quantize_qwen(model_dir, Self::required_download_files(), quant, device)
     }
 
-    fn run(&self, model_path: String, prompt: String) -> color_eyre::Result<String> {
-        run_qwen(model_path, self.prepare_prompt(prompt))
+    fn run(
+        &self,
+        model_path: String,
+        prompt: String,
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+    ) -> color_eyre::Result<String> {
+        run_qwen(model_path, self.prepare_prompt(prompt), on_progress)
     }
 
     fn run_batch(
         &self,
         model_path: String,
         prompts: Vec<String>,
+        labels: &[Option<&str>],
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
     ) -> color_eyre::Result<Vec<String>> {
         let prepared = prompts
             .into_iter()
             .map(|p| self.prepare_prompt(p))
             .collect();
-        run_qwen_batch(model_path, prepared)
+        run_qwen_batch(model_path, prepared, labels, on_progress)
     }
 
     fn prepare_prompt(&self, prompt: String) -> String {
@@ -259,20 +294,27 @@ impl ModelBase for Qwen1_5B {
         convert_and_quantize_qwen(model_dir, Self::required_download_files(), quant, device)
     }
 
-    fn run(&self, model_path: String, prompt: String) -> color_eyre::Result<String> {
-        run_qwen(model_path, self.prepare_prompt(prompt))
+    fn run(
+        &self,
+        model_path: String,
+        prompt: String,
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+    ) -> color_eyre::Result<String> {
+        run_qwen(model_path, self.prepare_prompt(prompt), on_progress)
     }
 
     fn run_batch(
         &self,
         model_path: String,
         prompts: Vec<String>,
+        labels: &[Option<&str>],
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
     ) -> color_eyre::Result<Vec<String>> {
         let prepared = prompts
             .into_iter()
             .map(|p| self.prepare_prompt(p))
             .collect();
-        run_qwen_batch(model_path, prepared)
+        run_qwen_batch(model_path, prepared, labels, on_progress)
     }
 
     fn prepare_prompt(&self, prompt: String) -> String {
@@ -312,20 +354,27 @@ impl ModelBase for Qwen3B {
         convert_and_quantize_qwen(model_dir, Self::required_download_files(), quant, device)
     }
 
-    fn run(&self, model_path: String, prompt: String) -> color_eyre::Result<String> {
-        run_qwen(model_path, self.prepare_prompt(prompt))
+    fn run(
+        &self,
+        model_path: String,
+        prompt: String,
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
+    ) -> color_eyre::Result<String> {
+        run_qwen(model_path, self.prepare_prompt(prompt), on_progress)
     }
 
     fn run_batch(
         &self,
         model_path: String,
         prompts: Vec<String>,
+        labels: &[Option<&str>],
+        on_progress: &mut dyn FnMut(InferenceProgress<'_>),
     ) -> color_eyre::Result<Vec<String>> {
         let prepared = prompts
             .into_iter()
             .map(|p| self.prepare_prompt(p))
             .collect();
-        run_qwen_batch(model_path, prepared)
+        run_qwen_batch(model_path, prepared, labels, on_progress)
     }
 
     fn prepare_prompt(&self, prompt: String) -> String {

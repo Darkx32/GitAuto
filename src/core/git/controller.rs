@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::Path};
 
 use color_eyre::eyre::{Context, Ok};
-use git2::{DiffFormat, DiffOptions, Index, Repository, build::CheckoutBuilder};
+use git2::{BranchType, DiffFormat, DiffOptions, Index, Oid, Repository, build::CheckoutBuilder};
 use owo_colors::OwoColorize;
 
 use crate::core::git::helper::{self, FileChange, get_git_data};
@@ -11,20 +11,40 @@ pub struct CommitGroup {
     pub files: Vec<String>,
 }
 
+fn is_lockfile_name(name: &str) -> bool {
+    name.ends_with(".lock") || name.ends_with("-lock.json") || name.ends_with("-lock.yaml")
+}
+
+fn should_omit_content(path: &str, is_binary: bool) -> Option<&'static str> {
+    if is_binary {
+        return Some("binary omitted");
+    }
+
+    let file_name = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+
+    if is_lockfile_name(file_name) {
+        return Some("lockfile omitted");
+    }
+
+    if file_name.ends_with(".min.js")
+        || file_name.ends_with(".min.css")
+        || file_name.ends_with(".map")
+    {
+        return Some("generated/minified omitted");
+    }
+
+    None
+}
+
 fn classify_file_group(file: &str) -> String {
     let path = Path::new(file);
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
-    if matches!(
-        file_name,
-        "Cargo.toml"
-            | "Cargo.lock"
-            | "package.json"
-            | "package-lock.json"
-            | "yarn.lock"
-            | "pnpm-lock.yaml"
-    ) {
+    if is_lockfile_name(file_name) || matches!(file_name, "Cargo.toml" | "package.json") {
         return "deps".to_string();
     }
 
@@ -187,6 +207,53 @@ pub fn create_checkout(name: String) -> color_eyre::Result<()> {
     Ok(())
 }
 
+pub fn switch_branch(name: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let ref_name = format!("refs/heads/{}", name);
+    git_data
+        .repo
+        .set_head(&ref_name)
+        .with_context(|| format!("Failed to set HEAD to branch '{}'", name))?;
+
+    let mut checkout_builder = CheckoutBuilder::new();
+    checkout_builder.safe();
+    git_data
+        .repo
+        .checkout_head(Some(&mut checkout_builder))
+        .with_context(|| format!("Failed to checkout branch '{}'", name))?;
+
+    Ok(())
+}
+
+pub fn create_branch_from_commit(name: &str, oid_str: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let oid = Oid::from_str(oid_str).context("Invalid commit OID")?;
+    let commit = git_data.repo.find_commit(oid)?;
+    git_data.repo.branch(name, &commit, false)?;
+
+    let ref_name = format!("refs/heads/{}", name);
+    git_data.repo.set_head(&ref_name)?;
+    let mut checkout_builder = CheckoutBuilder::new();
+    checkout_builder.safe();
+    git_data.repo.checkout_head(Some(&mut checkout_builder))?;
+
+    Ok(())
+}
+
+pub fn rename_branch(old_name: &str, new_name: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let mut branch = git_data.repo.find_branch(old_name, BranchType::Local)?;
+    branch.rename(new_name, false)?;
+    Ok(())
+}
+
+pub fn delete_branch(name: &str) -> color_eyre::Result<()> {
+    let git_data = get_git_data()?;
+    let mut branch = git_data.repo.find_branch(name, BranchType::Local)?;
+    branch.delete()?;
+    Ok(())
+}
+
 pub fn amend_last_commit(new_msg: String) -> color_eyre::Result<()> {
     let git_data = get_git_data()?;
     let head = git_data.repo.head()?;
@@ -281,6 +348,8 @@ pub fn get_all_lines_changed(
             .unwrap_or_else(|| "unknown".into());
 
         let status = format!("{:?}", delta.status());
+        let is_binary = delta.old_file().is_binary() || delta.new_file().is_binary();
+        let omit_content = should_omit_content(&path, is_binary).is_some();
 
         let index = files.iter().position(|f| f.path == path);
 
@@ -290,6 +359,7 @@ pub fn get_all_lines_changed(
                 files.push(FileChange {
                     path,
                     status,
+                    is_binary,
                     additions: 0,
                     deletions: 0,
                     changes: Vec::new(),
@@ -301,19 +371,26 @@ pub fn get_all_lines_changed(
 
         let file = &mut files[index];
 
-        let content = String::from_utf8_lossy(line.content());
-
         match line.origin() {
             '+' => {
                 file.additions += 1;
-                file.changes.push(format!("+ {}", content.trim_end()));
+                if !omit_content {
+                    let content = String::from_utf8_lossy(line.content());
+                    file.changes.push(format!("+ {}", content.trim_end()));
+                }
             }
             '-' => {
                 file.deletions += 1;
-                file.changes.push(format!("- {}", content.trim_end()));
+                if !omit_content {
+                    let content = String::from_utf8_lossy(line.content());
+                    file.changes.push(format!("- {}", content.trim_end()));
+                }
             }
             ' ' => {
-                file.changes.push(format!("  {}", content.trim_end()));
+                if !omit_content {
+                    let content = String::from_utf8_lossy(line.content());
+                    file.changes.push(format!("  {}", content.trim_end()));
+                }
             }
             _ => {}
         }
@@ -326,15 +403,6 @@ pub fn get_all_lines_changed(
 
 pub fn prepare_diff(files: &[FileChange], scope_hint: Option<&str>) -> String {
     const MAX_DIFF_CHARS: usize = 4500;
-    const LOCK_FILES: &[&str] = &[
-        "Cargo.lock",
-        "package-lock.json",
-        "yarn.lock",
-        "pnpm-lock.yaml",
-        "poetry.lock",
-        "Gemfile.lock",
-        "composer.lock",
-    ];
 
     let mut output = String::new();
 
@@ -342,39 +410,61 @@ pub fn prepare_diff(files: &[FileChange], scope_hint: Option<&str>) -> String {
         output.push_str(&format!("SCOPE: {}\n\n", scope));
     }
 
+    output.push_str("FILES:\n");
     for file in files {
-        let is_lockfile = Path::new(&file.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|name| LOCK_FILES.contains(&name))
-            .unwrap_or(false);
+        match should_omit_content(&file.path, file.is_binary) {
+            Some(reason) => output.push_str(&format!(
+                "- {} ({}, [{}])\n",
+                file.path, file.status, reason
+            )),
+            None => output.push_str(&format!(
+                "- {} ({}, +{} -{}) \n",
+                file.path, file.status, file.additions, file.deletions
+            )),
+        }
+    }
+    output.push('\n');
 
+    let eligible_files: Vec<&FileChange> = files
+        .iter()
+        .filter(|f| should_omit_content(&f.path, f.is_binary).is_none() && !f.changes.is_empty())
+        .collect();
+
+    let total_eligible = eligible_files.len();
+    for (idx, file) in eligible_files.into_iter().enumerate() {
+        let remaining_budget = MAX_DIFF_CHARS.saturating_sub(output.len());
+        let remaining_files = total_eligible - idx;
+        if remaining_budget == 0 || remaining_files == 0 {
+            break;
+        }
+
+        let file_budget = remaining_budget / remaining_files;
         let header = format!(
-            "FILE: {}\nSTATUS: {}\nADDED: {}\nREMOVED: {}\n",
+            "FILE: {} ({}, +{} -{})\nCHANGES:\n",
             file.path, file.status, file.additions, file.deletions
         );
 
-        if output.len() + header.len() > MAX_DIFF_CHARS {
-            output.push_str("...[diff truncated]\n");
-            break;
-        }
-        output.push_str(&header);
-
-        if is_lockfile {
-            output.push_str("CHANGES: [lockfile omitted]\n\n");
+        if header.len() >= file_budget {
             continue;
         }
 
-        output.push_str("CHANGES:\n");
+        let start_len = output.len();
+        output.push_str(&header);
+
+        let mut truncated = false;
         for change in &file.changes {
-            if output.len() + change.len() + 1 > MAX_DIFF_CHARS {
-                output.push_str("...[truncated]\n");
-                return output;
+            let needed = change.len() + 1;
+            if (output.len() - start_len) + needed > file_budget {
+                truncated = true;
+                break;
             }
             output.push_str(change);
             output.push('\n');
         }
 
+        if truncated {
+            output.push_str("...[file truncated]\n");
+        }
         output.push('\n');
     }
 
